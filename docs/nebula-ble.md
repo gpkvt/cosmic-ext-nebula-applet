@@ -8,7 +8,7 @@ The [Bluetooth SIG UUID assignment database](https://github.com/NordicSemiconduc
 
 ## Test the transport
 
-Pair the intended projector in COSMIC Bluetooth settings, then refresh and explicitly select the existing paired device in the applet. With the phone app disconnected, put the projector into standby and run **Advanced → Connect & inspect Nebula BLE**, or:
+Pair the intended projector in COSMIC Bluetooth settings, then refresh and explicitly select the existing paired device in the applet. With the phone app disconnected, put the projector into standby and run **Diag → Connect & inspect Nebula BLE**, or:
 
 ```sh
 cosmic-ext-nebula-applet --probe-ble
