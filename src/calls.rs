@@ -168,10 +168,11 @@ async fn run(options: Options) -> Result<(), String> {
     });
     let mut last_attempt: Option<Instant> = None;
     let mut action: Option<tokio::task::JoinHandle<()>> = None;
-    while Options::load() == Some(options) {
+    let outcome = loop {
+        if Options::load() != Some(options) { break Ok(()); }
         let message = match tokio::time::timeout(Duration::from_secs(2), stream.try_next()).await {
             Ok(Ok(Some(message))) => message,
-            Ok(Ok(None)) | Ok(Err(_)) => return Err("Notification monitor disconnected.".into()),
+            Ok(Ok(None)) | Ok(Err(_)) => break Err("Notification monitor disconnected.".into()),
             Err(_) => {
                 let current = service_identity(&verifier).await;
                 senders.set_service(current);
@@ -263,11 +264,11 @@ async fn run(options: Options) -> Result<(), String> {
                 Err(error) => format!("Interruption failed: {error}"),
             });
         }));
-    }
+    };
     // A started command may already be on the wire. Let that bounded action
     // finish before restarting the monitor with changed settings.
     if let Some(task) = action { let _ = task.await; }
-    Ok(())
+    outcome
 }
 
 pub fn start() {
