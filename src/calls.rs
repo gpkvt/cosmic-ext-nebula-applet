@@ -148,12 +148,15 @@ impl VerifiedSenders {
     }
 }
 
-async fn run(options: Options) -> Result<(), String> {
-    let verifier = Connection::session().await.map_err(|_| "Session bus unavailable.")?;
-    let monitor = Connection::session().await.map_err(|_| "Session bus unavailable.")?;
-    let mut stream = MessageStream::from(monitor.clone());
-    let mut senders = VerifiedSenders::default();
-    senders.set_service(service_identity(&verifier).await);
+fn is_incoming_notification(message: &zbus::Message) -> Result<bool, ()> {
+    type Notify<'a> = (&'a str, u32, &'a str, &'a str, &'a str, Vec<&'a str>, HashMap<&'a str, Variant<'a>>, i32);
+    message.body().deserialize::<Notify<'_>>()
+        .map(|(app, _, _, summary, _, _, _, _)| incoming(app, summary))
+        .map_err(|_| ())
+}
+
+async fn monitor_stream(monitor: Connection) -> Result<MessageStream, String> {
+    let stream = MessageStream::from(monitor.clone());
     // NameOwnerChanged is delivered before Notify from a newly connected
     // client. Capture only verified KDE Connect names, bounded and short lived.
     tokio::time::timeout(Duration::from_secs(3), monitor.call_method(
@@ -161,6 +164,15 @@ async fn run(options: Options) -> Result<(), String> {
         Some("org.freedesktop.DBus.Monitoring"), "BecomeMonitor", &(vec![RULE, OWNER_RULE], 0u32)))
         .await.map_err(|_| "Notification monitor setup timed out.")?
         .map_err(|_| "Session bus denied notification monitoring.")?;
+    Ok(stream)
+}
+
+async fn run(options: Options) -> Result<(), String> {
+    let verifier = Connection::session().await.map_err(|_| "Session bus unavailable.")?;
+    let monitor = Connection::session().await.map_err(|_| "Session bus unavailable.")?;
+    let mut senders = VerifiedSenders::default();
+    senders.set_service(service_identity(&verifier).await);
+    let mut stream = monitor_stream(monitor).await?;
     set_monitor(if senders.service.is_some() {
         "Listening for KDE Connect incoming calls; service identified."
     } else {
@@ -202,17 +214,13 @@ async fn run(options: Options) -> Result<(), String> {
         if !header.interface().is_some_and(|v| v.as_str() == "org.freedesktop.Notifications")
             || !header.member().is_some_and(|v| v.as_str() == "Notify") { continue; }
         update(|state| state.notifications = state.notifications.saturating_add(1));
-        let body = message.body();
         // Inspect only the first four fields semantically. Do not retain or
         // log the body, notification hints, actions, or any caller data.
-        let is_call = {
-            type Notify<'a> = (&'a str, u32, &'a str, &'a str, &'a str, Vec<&'a str>, HashMap<&'a str, Variant<'a>>, i32);
-            match body.deserialize::<Notify<'_>>() {
-                Ok((app, _, _, summary, _, _, _, _)) => incoming(app, summary),
-                Err(_) => {
-                    update(|state| state.last_detection = "KDE Connect notification received, but Notify arguments could not be decoded.".into());
-                    false
-                }
+        let is_call = match is_incoming_notification(&message) {
+            Ok(is_call) => is_call,
+            Err(()) => {
+                update(|state| state.last_detection = "KDE Connect notification received, but Notify arguments could not be decoded.".into());
+                false
             }
         };
         if !is_call || Options::load() != Some(options) { continue; }
@@ -305,6 +313,80 @@ mod tests {
         assert!(!incoming("Other", "📞 Incoming call from Example"));
         assert!(!incoming("KDE Connect", "SMS from Example"));
     }
+    #[test]
+    fn decodes_actual_notify_signature_without_retaining_caller_data() {
+        let hints: HashMap<&str, Variant<'_>> = HashMap::new();
+        let notification = zbus::Message::method_call("/org/freedesktop/Notifications", "Notify").unwrap()
+            .interface("org.freedesktop.Notifications").unwrap()
+            .destination("org.freedesktop.Notifications").unwrap()
+            .build(&("KDE Connect", 0u32, "call-start-symbolic", "📞 Incoming call from Example", "Device: Example", Vec::<&str>::new(), hints, 10_000i32)).unwrap();
+        assert_eq!(is_incoming_notification(&notification), Ok(true));
+        let malformed = zbus::Message::method_call("/org/freedesktop/Notifications", "Notify").unwrap()
+            .build(&("KDE Connect",)).unwrap();
+        assert_eq!(is_incoming_notification(&malformed), Err(()));
+    }
+
+    #[tokio::test]
+    async fn private_bus_monitor_receives_notify_and_verifies_short_lived_sender() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        // Isolated session bus, never the desktop bus or real notifications.
+        let mut daemon = tokio::process::Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn().expect("dbus-daemon is required for the private-bus test");
+        let mut reader = BufReader::new(daemon.stdout.take().unwrap());
+        let mut address = String::new();
+        tokio::time::timeout(Duration::from_secs(3), reader.read_line(&mut address)).await.unwrap().unwrap();
+        let address = address.trim();
+        assert!(!address.is_empty());
+        let service = zbus::connection::Builder::address(address).name(KDE_SERVICE).build().await.unwrap();
+        let verifier = zbus::connection::Builder::address(address).build().await.unwrap();
+        let monitor = zbus::connection::Builder::address(address).build().await.unwrap();
+        let mut stream = monitor_stream(monitor).await.unwrap();
+        let mut senders = VerifiedSenders::default();
+        senders.set_service(service_identity(&verifier).await);
+        assert!(senders.service.is_some());
+        // notify-rust opens a separate client bus connection. Capture its
+        // ownership signal using the exact same monitor rules as production.
+        let client = zbus::connection::Builder::address(address).build().await.unwrap();
+        let client_name = client.unique_name().unwrap().as_str().to_owned();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let message = stream.try_next().await.unwrap().unwrap();
+                if message.header().member().is_some_and(|v| v.as_str() == "NameOwnerChanged") {
+                    if let Ok((name, old, new)) = message.body().deserialize::<(String, String, String)>() {
+                        if name == client_name && old.is_empty() && new == name {
+                            senders.remember(&name, process_id(&verifier, &name).await);
+                            break;
+                        }
+                    }
+                }
+            }
+        }).await.expect("monitor did not receive unique-name registration");
+        assert!(senders.verified(&client_name));
+        let hints: HashMap<&str, Variant<'_>> = HashMap::new();
+        let notification = zbus::Message::method_call("/org/freedesktop/Notifications", "Notify").unwrap()
+            .interface("org.freedesktop.Notifications").unwrap()
+            .destination(KDE_SERVICE).unwrap()
+            .build(&("KDE Connect", 0u32, "call-start-symbolic", "📞 Incoming call from Example", "Device: Example", Vec::<&str>::new(), hints, 10_000i32)).unwrap();
+        client.send(&notification).await.unwrap();
+        let message = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let message = stream.try_next().await.unwrap().unwrap();
+                if message.header().member().is_some_and(|v| v.as_str() == "Notify") { break message; }
+            }
+        }).await.expect("monitor did not receive Notify");
+        drop(client);
+        assert_eq!(is_incoming_notification(&message), Ok(true));
+        assert_eq!(message.header().sender().unwrap().as_str(), client_name);
+        senders.set_service(service_identity(&verifier).await);
+        assert!(senders.verified(&client_name));
+        drop(service);
+        // kill_on_drop terminates the private daemon even on test failure.
+    }
+
     #[test]
     fn verified_short_lived_sender_survives_disconnect_but_not_service_restart() {
         let mut senders = VerifiedSenders::default();
