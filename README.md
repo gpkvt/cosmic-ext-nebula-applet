@@ -85,6 +85,8 @@ The standard BlueZ connection alone is not the proprietary Nebula Connect remote
 
 ## Security and privacy
 
+RSA client identities are generated and validated using the existing AWS-LC cryptographic backend; the vulnerable RustCrypto `rsa` dependency is not used. Existing PKCS#8 RSA identities and certificate pins retain their original format.
+
 - Settings and pairing identities are saved in `${XDG_CONFIG_HOME:-$HOME/.config}/cosmic-ext-nebula-applet/`; directory mode 0700, files mode 0600. The private key is unencrypted on disk; protect the user account and disk. Do not share identity files.
 - Pairing uses the PIN displayed on the selected projector and the Android TV Remote v2 protocol. New pairings pin the exact server certificate on subsequent control connections; a certificate change or different certificate on the pairing/control ports requires investigation or re-pairing. Legacy identities remain usable on a trusted LAN but cannot learn or use cached automatic MACs until re-paired. Use only a trusted LAN. Do not forward ports 6466/6467 or expose the projector to untrusted networks.
 - Remove local pairing identity through settings if no longer needed. Revoke the corresponding remote on the projector separately; deleting the local key clears its automatic MAC cache but does not revoke authorization on the TV.
