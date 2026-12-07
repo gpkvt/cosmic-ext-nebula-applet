@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a source-selection symbol to the Input button while retaining its text label, tooltip and existing navigation-row geometry.
+
 - Replace the remote registration caption with the live sleep-timer countdown while a timer is active; share countdown formatting with the timer menu and restore the normal caption when the timer ends or is cancelled.
 
 - Add optional notebook suspend or shutdown to the sleep timer (default: keep on). Request normal logind power actions only after confirmed standby of the original projector; fail closed on unknown state or transport errors, without forced power changes or retries. Add mocked sequencing and failure regression tests.

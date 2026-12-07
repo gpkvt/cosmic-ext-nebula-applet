@@ -125,7 +125,7 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
             .push(widget::Row::new().spacing(row_gap)
                 .push(key(tr("↩ Back", "↩ Zurück"), Key::Back, COLUMN_WIDTH, 44.0, false))
                 .push(key(tr("⌂ Home", "⌂ Start"), Key::Home, COLUMN_WIDTH, 44.0, false))
-                .push(widget::tooltip(key(tr("Input", "Quelle"), Key::Input, COLUMN_WIDTH, 44.0, false),
+                .push(widget::tooltip(key(tr("⇥ Input", "⇥ Quelle"), Key::Input, COLUMN_WIDTH, 44.0, false),
                     widget::text(tr("Input selection", "Eingangsquelle")),
                     widget::tooltip::Position::Top)))
             .push(widget::Row::new().spacing(row_gap)

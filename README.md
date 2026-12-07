@@ -104,7 +104,7 @@ Network registration and Bluetooth device selection require explicit confirmatio
 | --- | --- |
 | Power | Wake or standby, depending on reported state |
 | Directional wheel | Up, down, left, right and OK |
-| Back / Home / Input | Android navigation and TV input selection |
+| ↩ Back / ⌂ Home / ⇥ Input | Android navigation and TV input selection |
 | VOL +/− | Volume up/down |
 | Mute / TV settings icons | Toggle sound or open Android TV settings |
 | PROG +/− | Channel up/down |
