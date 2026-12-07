@@ -313,8 +313,8 @@ impl App {
                 .title(self.tr("Outgoing calls", "Ausgehende Anrufe"))
                 .add(widget::settings::item::builder(self.tr("Use incoming call options", "Optionen für eingehende Anrufe verwenden"))
                     .toggler_maybe(self.draft.call_outgoing, enabled.then_some(|_| Message::ToggleOutgoingCalls))))
-            .push(widget::text::caption(self.tr("Uses the same pause and mute options. Outgoing calls are inferred from call-in-progress events without a preceding ring.", "Nutzt dieselben Pause- und Stummoptionen. Ausgehende Anrufe werden aus laufenden Anrufen ohne vorheriges Klingeln abgeleitet.")))
-            .push(widget::text::caption(self.tr("Restore after a verified call-end event. Requires KDE Connect INFO journal logging. Playback resume is best effort; never wakes the projector.", "Wiederherstellung nach bestätigtem Anrufende. KDE-Connect-INFO-Journalprotokoll erforderlich. Fortsetzen ohne Erfolgsgarantie; kein Aufwecken.")))
+            .push(widget::text::caption(self.tr("Uses the same pause and mute options. Call-in-progress events do not distinguish outgoing from answered incoming calls.", "Nutzt dieselben Pause- und Stummoptionen. Laufende Anrufe haben keine Richtungsangabe.")))
+            .push(widget::text::caption(self.tr("COSMIC Connect: resume manually. Standard KDE Connect: optional restoration via journal events (see README). Never wakes the projector.", "COSMIC Connect: manuell fortsetzen. Standard-KDE-Connect: Wiederherstellung über Journal-Ereignisse (siehe README). Kein Aufwecken.")))
             .push(widget::text::caption(self.tr("View the call monitor and test results in Diag.", "Anrufüberwachung und Testergebnisse unter Diag.")))
             .push(self.settings_action(self.button(self.tr("Test pause and mute", "Pause und Stumm testen"), Message::InterruptNow, available && self.ip().is_ok_and(remote::has_identity))))
     }

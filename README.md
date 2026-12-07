@@ -130,7 +130,7 @@ The remote contains no diagnostic text area. **Settings → Diag** shows the las
 
 ## Calls
 
-The optional integration uses local ringing and active-call notifications from the [COSMIC Connect KDE Connect service](https://github.com/cosmic-ext-orbit/kdeconnect/blob/master/kdeconnect-core/src/plugins/telephony.rs).
+The optional integration supports [COSMIC Connect](https://github.com/cosmic-ext-orbit/kdeconnect) and standard [KDE Connect](https://github.com/KDE/kdeconnect-kde). The running service is detected automatically; COSMIC Connect takes precedence.
 
 1. Register the network remote.
 2. Open **Settings → Calls** and enable **Call interruption**.
@@ -138,41 +138,34 @@ The optional integration uses local ringing and active-call notifications from t
 4. Optionally enable **Outgoing calls → Use incoming call options** (off by default). Both call directions use the same pause/mute choices.
 5. Use **Test pause and mute** to test the saved actions without a phone call.
 
-KDE Connect reports ringing and call-in-progress, not call direction. A call-in-progress event without a previously handled ring can trigger the outgoing option. Interruption starts when the event arrives, not necessarily when dialing begins. A ringing/answered call is handled only once until a verified end.
+### COSMIC Connect (Heppen)
 
-### Restore after a call
+Uses the existing authenticated desktop notifications. No logging, service changes or extra packages are required. Missed-call notifications are ignored. Each verified ringing notification can trigger an interruption, including another call from the same number immediately afterward. With Outgoing calls enabled, call-in-progress notifications also trigger the same options; these do not distinguish answered incoming calls from outgoing calls. Commands are serialized and mute is guarded by the reported sound state.
 
-The inspected COSMIC Connect service does not expose a public call-end signal. It logs its explicit `isCancel` event at INFO level instead. Its default log level is WARN, so enable telephony INFO logging for your existing KDE Connect **user** service (normally `kdeconnect.service`, or `io.github.hepp3n.kdeconnect.systemd.service` for the supplied Flatpak unit).
+COSMIC Connect does not expose a call-end event. Resume playback and unmute manually.
 
-```sh
-systemctl --user edit kdeconnect.service
-```
+### Standard KDE Connect (optional journal integration)
 
-Add this drop-in (preserve any other logging directives you need):
+Standard KDE Connect does not send Heppen's notification format. Nebula reads its Linux telephony and pausemusic debug messages from the user journal, authenticated against the running `org.kde.kdeconnect` service PID. Enable the **Pause media during calls** plugin, select **Pause as soon as phone rings**, enable **Mute system sound**, and enable **Resume automatically when call ends**. The mute setting is necessary for the pausemusic start/end log messages and also changes local desktop sound.
 
-```ini
-[Service]
-Environment="RUST_LOG=warn,kdeconnect_core::plugins::telephony=info"
-```
-
-Then restart that same user service:
+Enable the following Qt logging categories in the environment of the existing KDE Connect daemon and ensure its output goes to the user journal:
 
 ```sh
-systemctl --user restart kdeconnect.service
+QT_LOGGING_RULES="kdeconnect.plugin.telephony.debug=true;kdeconnect.plugin.pausemusic.debug=true"
 ```
 
-The applet follows only new matching entries using `journalctl` and verifies the service's current PID. It does not modify logging settings itself. Check **Diag → Call-end monitor** and **Last restoration**. If the end event is missing, restoration is not guessed from a notification timeout. Subsequent interruptions are suppressed while an earlier call is still awaiting its end.
+For a systemd user service, set the value in its actual unit's `[Service]` drop-in using `Environment="QT_LOGGING_RULES=kdeconnect.plugin.telephony.debug=true;kdeconnect.plugin.pausemusic.debug=true"`, then restart that unit. Use `busctl --user status org.kde.kdeconnect` to identify the running process and its unit. Preserve other logging rules. If the daemon is not managed by a user unit or its logs are not in the journal, configure its existing launch environment instead. Nebula does not change it automatically.
 
-After an authenticated end event, the applet restores confirmed mute changes and sends explicit PLAY if a pause key was successfully transmitted. Remote v2 has no playback-state acknowledgement: resume is best effort and may start media that was already paused. The applet never wakes a standby projector or repeats ambiguous toggles. Concurrent calls from multiple phones cannot be distinguished reliably by the available events.
+The telephony log identifies ringing separately from missed calls; the pausemusic logs identify its mute and unmute transitions, not call direction. Outgoing calls require the outgoing option. On the explicit unmute log, Nebula restores only confirmed mute changes and sends explicit PLAY after a successfully transmitted PAUSE on the same awake pinned projector. Actual playback state is unavailable, so resume is best effort and can start previously paused media. If the required logs are absent or a call-end transition is missed, restoration is not guaranteed. The plugin's cancellation events may also occur when ringing changes to talking; overlapping calls cannot be independently tracked.
 
 After an incoming test call, open **Settings → Diag → Call detection** and select **Refresh call diagnostics**.
 
 | Diagnostic | Meaning |
 | --- | --- |
-| KDE Connect notifications | The local notification monitor is receiving messages |
+| COSMIC Connect notifications | The local notification monitor is receiving messages |
 | Incoming-call matches | A notification matched the ringing-call format |
 | Call-in-progress matches | A notification matched the active-call format |
-| Verified call ends | An authenticated KDE Connect cancellation event was received |
+| Verified call ends | An authenticated standard KDE Connect unmute log was received |
 | Last restoration | Result of the post-call unmute/resume attempt |
 | Verified counts | Sender credentials matched the KDE Connect service |
 | Rejected / duplicates | A matching event was rejected or suppressed |
@@ -184,7 +177,7 @@ Counts and last-detection ages are kept in memory until the applet restarts. A m
 
 - Commands are sent only when the projector reports power on.
 - Mute requires a known unmuted state. The applet waits up to three seconds for a late volume report.
-- No automatic wake is sent. Restoration requires a verified call-end event and the original pinned projector identity.
+- No automatic wake is sent. Standard KDE Connect restoration requires the explicit authenticated log and original pinned projector identity; COSMIC Connect restoration is manual.
 - Native apps, Cast and HDMI may respond differently to media commands.
 - Session-bus monitoring and sender verification must succeed. Do not weaken D-Bus security policy.
 
