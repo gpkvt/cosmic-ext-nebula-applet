@@ -1,10 +1,24 @@
 mod app;
+mod instance;
 mod remote_ui;
 use cosmic_ext_nebula_applet::{config::local_ip, remote, wol::{self, Mac}};
 
 fn main() -> cosmic::iced::Result {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.is_empty() {
+        // Keep the lock alive for the entire applet lifetime, before any
+        // background monitor or UI can start. CLI commands do not acquire it.
+        let _instance = match instance::acquire() {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                eprintln!("Nebula applet is already running; refusing a second instance.");
+                return Ok(());
+            }
+            Err(error) => {
+                eprintln!("Cannot establish Nebula applet single-instance lock: {error}");
+                std::process::exit(1);
+            }
+        };
         cosmic_ext_nebula_applet::calls::start();
         return cosmic::applet::run::<app::App>(());
     }

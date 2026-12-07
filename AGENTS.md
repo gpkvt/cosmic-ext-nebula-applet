@@ -16,4 +16,6 @@
 
 - Do not reintroduce experimental wake CLI commands, speculative GATT writes or applet-controlled Bluetooth discovery. Use BlueZ's current Device1.Address, not the object-path spelling. A pending Bluetooth dropdown selection must not replace the saved address. Persist only an explicitly confirmed existing paired address; keep explicit manual address configuration available.
 
+- Allow only one no-argument applet instance per user runtime directory. Acquire a nonblocking OS lock before the UI and call monitor, hold it for the applet lifetime, fail closed if locking is unavailable, and never unlink an active lock file. Standalone CLI commands are unaffected.
+
 - Prefer the simplest implementation that preserves verified behavior and safety. Reuse existing helpers and libraries; avoid unnecessary dependencies, features, parallel code paths and speculative functionality.
