@@ -376,19 +376,20 @@ async fn run_standard(options: Options, verifier: &Connection, service: ServiceI
     let stdout = child.stdout.take().ok_or("Journal stream unavailable.")?;
     let mut lines = tokio::io::BufReader::new(stdout).lines();
     let mut changes = None;
-    while Options::load() == Some(options) {
+    let outcome = loop {
+        if Options::load() != Some(options) { break Ok(()); }
         let line = match tokio::time::timeout(Duration::from_secs(2), lines.next_line()).await {
             Ok(Ok(Some(line))) => line,
-            Ok(Ok(None)) | Ok(Err(_)) => return Err("Standard KDE Connect journal stream closed.".into()),
+            Ok(Ok(None)) | Ok(Err(_)) => break Err("Standard KDE Connect journal stream closed.".into()),
             Err(_) => {
                 if service_identity_for(verifier, STANDARD_SERVICE).await.as_ref() != Some(&service)
-                    || service_identity(verifier).await.is_some() { break; }
+                    || service_identity(verifier).await.is_some() { break Ok(()); }
                 continue;
             }
         };
         let Some(event) = journal_event(&line, service.pid) else { continue; };
         if service_identity_for(verifier, STANDARD_SERVICE).await.as_ref() != Some(&service)
-            || Options::load() != Some(options) { break; }
+            || Options::load() != Some(options) || service_identity(verifier).await.is_some() { break Ok(()); }
         if event == JournalEvent::End {
             update(|state| {
                 state.ended = state.ended.saturating_add(1);
@@ -418,17 +419,22 @@ async fn run_standard(options: Options, verifier: &Connection, service: ServiceI
         }
         match remote::interrupt_tracked(options.ip, pause, mute).await {
             Ok((previous, report)) => {
-                changes = Some(previous);
+                // A standby report, failed delivery or already-muted state
+                // without a transmitted pause is not a tracked interruption.
+                // Do not suppress a later verified start because of a no-op.
+                if previous.needs_restore() {
+                    changes = Some(previous);
+                    update(|state| state.last_restoration = "Awaiting standard KDE Connect cancellation log.".into());
+                }
                 set_interruption(format!("{}: {report}", call.label()));
-                update(|state| state.last_restoration = "Awaiting standard KDE Connect cancellation log.".into());
             }
             Err(error) => set_interruption(format!("{}: interruption failed: {error}", call.label())),
         }
-    }
+    };
     if changes.is_some() {
         update(|state| state.last_restoration = "Monitoring stopped before a verified end; no automatic restore.".into());
     }
-    Ok(())
+    outcome
 }
 
 pub fn start() {

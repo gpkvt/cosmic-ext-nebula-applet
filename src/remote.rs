@@ -668,6 +668,12 @@ pub(crate) struct CallChanges {
     muted: bool,
 }
 
+impl CallChanges {
+    pub(crate) fn needs_restore(&self) -> bool {
+        self.pause_sent || self.muted
+    }
+}
+
 pub(crate) async fn interrupt_tracked(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<(CallChanges, String), String> {
     use sha2::{Digest, Sha256};
     let (identity, pin) = load_identity_async(ip).await?;
@@ -709,7 +715,7 @@ pub(crate) async fn interrupt_tracked(ip: Ipv4Addr, pause: bool, mute: bool) -> 
 }
 
 pub(crate) async fn restore_call(ip: Ipv4Addr, changes: CallChanges) -> KeyResult {
-    if !changes.pause_sent && !changes.muted {
+    if !changes.needs_restore() {
         return Ok("No confirmed mute or transmitted pause to restore.".into());
     }
     // Require the same PIN-bound device. Never restore on an unpinned,
@@ -761,7 +767,14 @@ pub async fn status(ip: Ipv4Addr) -> Result<String, String> {
         });
     }
     let remote = connect(ip).await?;
+    if !remote.is_connected() {
+        close(remote).await;
+        return Err("Remote disconnected during status check; power state unknown.".into());
+    }
     let mut text = if remote.powered_on() { "Remote reports power on".to_owned() } else { "Remote reports power off/standby".to_owned() };
+    if !remote.is_certificate_pinned() {
+        text.push_str(" (legacy unpinned connection; re-register to verify identity)");
+    }
     if let Some(volume) = remote.volume() {
         text.push_str(&format!("; volume {}/{}{}", volume.level, volume.maximum, if volume.muted { " (muted)" } else { "" }));
     }
@@ -927,6 +940,14 @@ mod tests {
         assert!(error.contains(context));
         assert!(error.contains("No eligible MAC."));
         assert!(error.contains("Wake not confirmed."));
+    }
+
+    #[test]
+    fn only_actual_interruption_changes_need_restoration() {
+        assert!(!CallChanges::default().needs_restore());
+        assert!(!CallChanges { pin_digest: Some([1; 32]), ..CallChanges::default() }.needs_restore());
+        assert!(CallChanges { pause_sent: true, ..CallChanges::default() }.needs_restore());
+        assert!(CallChanges { muted: true, ..CallChanges::default() }.needs_restore());
     }
 
     #[test]
