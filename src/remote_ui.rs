@@ -38,6 +38,20 @@ fn icon_key(icon: &'static str, label: &'static str, key: Key, enabled: bool) ->
     widget::tooltip(button, widget::text(label), widget::tooltip::Position::Top).into()
 }
 
+// A symbolic source icon (arrow entering an open circle). Use the native
+// icon widget so the foreground follows COSMIC's button interaction states.
+fn input_key(label: &'static str, tooltip: &'static str, enabled: bool) -> Element<'static, Message> {
+    const SOURCE_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="none" stroke="#000000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 4.1 A6 6 0 1 1 4.6 11.9"/><path d="M1 8 H9 M6 5 L9 8 L6 11"/></g></svg>"##;
+    let mut icon = widget::icon::from_svg_bytes(SOURCE_ICON);
+    icon.symbolic = true;
+    let content = widget::Row::new().spacing(3).align_y(cosmic::iced::Alignment::Center)
+        .push(icon.icon().size(16))
+        .push(widget::text(label).size(15));
+    let button = shaped_key(content.into(), Message::Key(Key::Input), enabled,
+        COLUMN_WIDTH, 44.0, false, [key_radius(COLUMN_WIDTH, 44.0); 4]);
+    widget::tooltip(button, widget::text(tooltip), widget::tooltip::Position::Top).into()
+}
+
 fn column_heading(label: &'static str) -> Element<'static, Message> {
     widget::container(widget::text::caption(label)).center_x(Length::Fixed(COLUMN_WIDTH)).into()
 }
@@ -125,9 +139,7 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
             .push(widget::Row::new().spacing(row_gap)
                 .push(key(tr("↩ Back", "↩ Zurück"), Key::Back, COLUMN_WIDTH, 44.0, false))
                 .push(key(tr("⌂ Home", "⌂ Start"), Key::Home, COLUMN_WIDTH, 44.0, false))
-                .push(widget::tooltip(key(tr("⇥ Input", "⇥ Quelle"), Key::Input, COLUMN_WIDTH, 44.0, false),
-                    widget::text(tr("Input selection", "Eingangsquelle")),
-                    widget::tooltip::Position::Top)))
+                .push(input_key(tr("Input", "Quelle"), tr("Input selection", "Eingangsquelle"), keys_available)))
             .push(widget::Row::new().spacing(row_gap)
                 .push(rocker(tr("VOL", "LAUTST."), Key::VolumeUp, Key::VolumeDown, keys_available, key_gap))
                 .push(widget::Column::new().spacing(key_gap)

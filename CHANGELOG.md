@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add a source-selection symbol to the Input button while retaining its text label, tooltip and existing navigation-row geometry.
+- Add a recognizable arrow-entering-circle source icon to the Input button while retaining its text label, tooltip and existing navigation-row geometry.
 
 - Replace the remote registration caption with the live sleep-timer countdown while a timer is active; share countdown formatting with the timer menu and restore the normal caption when the timer ends or is cancelled.
 
