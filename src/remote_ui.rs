@@ -112,8 +112,6 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
             .push(widget::text::title3("NEBULA"))
             .push(widget::text::caption(if paired { tr("Remote registered locally", "Fernbedienung lokal registriert") } else { tr("Setup required", "Einrichtung erforderlich") }))
             .push(key_button(tr("⏻  Power", "⏻  Ein / Aus"), Message::Power, available && power_available && (paired || can_wake), 256.0, 44.0, true))
-            .push(widget::container(widget::scrollable(widget::text::caption(power_feedback.unwrap_or_default()))
-                .height(Length::Fill)).height(Length::Fixed(44.0)).width(Length::Fill))
             .push(widget::container(pad)
                 .width(Length::Fixed(PAD_DIAMETER)).height(Length::Fixed(PAD_DIAMETER))
                 .center_x(Length::Fixed(PAD_DIAMETER)).center_y(Length::Fixed(PAD_DIAMETER))
@@ -143,6 +141,10 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
             .push(widget::Row::new().spacing(row_gap)
                 .push(action_button(tr("Settings", "Einstellungen"), Message::Settings, available && pending_keys == 0))
                 .push(action_button("Status", Message::Status, available && can_status && pending_keys == 0)))
+            // Feedback belongs below the controls and must not reserve space when absent.
+            .push_maybe(power_feedback.filter(|report| !report.trim().is_empty()).map(|report|
+                widget::container(widget::scrollable(widget::text::caption(report))
+                    .height(Length::Fill)).height(Length::Fixed(44.0)).width(Length::Fill)))
     }
 
 #[cfg(test)]
