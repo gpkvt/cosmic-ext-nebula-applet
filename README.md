@@ -130,7 +130,7 @@ The timer runs with the popup closed but requires the applet to remain running a
 | Standby | Send one BACK key using the same interactive session and delivery path as the Back button |
 | Unknown or network unavailable | Try configured Bluetooth-assisted wake and/or validated Wake-on-WLAN |
 
-Standby uses at most two POWER presses, and the second requires a successful first transmission and a fresh authenticated still-on report. An unknown outcome never authorizes another toggle. Power uses the interactive readiness delay for fresh connections and retries connection establishment once before sending any command if necessary. Once an on report selects standby, the same click cannot switch to wake, even if the fresh check fails or reports standby.
+Standby uses at most two POWER presses, and the second requires a successful first transmission and a fresh authenticated still-on report. An unknown outcome never authorizes another toggle. State-dependent power and call keys also recheck the most recently reported state at the transport write boundary; an incompatible state suppresses the key without replay. Power uses the interactive readiness delay for fresh connections and retries connection establishment once before sending any command if necessary. Once an on report selects standby, the same click cannot switch to wake, even if the fresh check fails or reports standby.
 
 The applet's Back button has been observed waking the projector. Power now reuses its transmission path when standby is reported; wake is confirmed only by a power report. Bluetooth-assisted wake remains experimental.
 

@@ -327,7 +327,7 @@ async fn transmit_key(ip: Ipv4Addr, session: &mut Option<AndroidTvRemote>, key: 
             Ok(Err(error)) if attempt == 0 && can_retry_key(&error) => {
                 *session = None;
             }
-            Ok(Err(error)) if can_retry_key(&error) => {
+            Ok(Err(error)) if can_retry_key(&error) || matches!(error, AndroidTvError::StateChanged) => {
                 return Err(format!("{key:?}: not sent; {error}"));
             }
             Ok(Err(error)) => return Err(format!("{key:?}: transmission failed; outcome may be unknown: {error}")),
