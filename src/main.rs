@@ -9,7 +9,7 @@ fn main() -> cosmic::iced::Result {
         return cosmic::applet::run::<app::App>(());
     }
     if args.as_slice() == ["--help"] {
-        println!("cosmic-ext-nebula-applet\n  (no arguments)    COSMIC applet\n  --wake MAC [BROADCAST]    send standard UDP magic packet\n  --wake-saved    send magic packet directly using saved settings\n  --probe-ble    connect to saved paired Bluetooth device and inspect GATT (no writes)\n  --wake-bluetooth    experimental Bluetooth connection wake with explicit network wake if available\n  --find-wake    reuse saved pairing; automatically verify power or report a network-online candidate\n  --test-ble-power MODE --confirmed-standby    one manual POWER press/release experiment (toggle)\n  --probe IP    test Remote v2 TCP reachability\n  --pause-mute    pause and mute the saved paired projector (if awake)\n  --version");
+        println!("cosmic-ext-nebula-applet\n  (no arguments)    COSMIC applet\n  --wake MAC [BROADCAST]    send standard UDP magic packet\n  --wake-saved    send magic packet directly using saved settings\n  --probe-ble    connect to saved paired Bluetooth device and inspect GATT (no writes)\n  --wake-bluetooth    experimental Bluetooth connection wake with explicit network wake if available\n  --probe IP    test Remote v2 TCP reachability\n  --pause-mute    pause and mute the saved paired projector (if awake)\n  --version");
         return Ok(());
     }
     if args.as_slice() == ["--version"] {
@@ -40,16 +40,6 @@ fn main() -> cosmic::iced::Result {
                 let config = cosmic_ext_nebula_applet::config::Config::load()?;
                 let ip = if config.ip.is_empty() { None } else { Some(local_ip(&config.ip)?) };
                 remote::wake_bluetooth(ip, Mac::parse(&config.bluetooth_mac)?).await
-            }
-            [flag] if flag == "--find-wake" => {
-                let config = cosmic_ext_nebula_applet::config::Config::load_existing()?;
-                println!("Applet configuration: {}", cosmic_ext_nebula_applet::config::Config::path()?.display());
-                cosmic_ext_nebula_applet::wake_test::find(&config).await
-            }
-            [flag, mode, confirm] if flag == "--test-ble-power" && confirm == "--confirmed-standby" => {
-                let config = cosmic_ext_nebula_applet::config::Config::load_existing()?;
-                println!("Applet configuration: {}", cosmic_ext_nebula_applet::config::Config::path()?.display());
-                cosmic_ext_nebula_applet::wake_test::manual_power(&config, cosmic_ext_nebula_applet::nebula_ble::TestMode::parse(mode)?).await
             }
             [flag] if flag == "--probe-ble" => {
                 let config = cosmic_ext_nebula_applet::config::Config::load()?;

@@ -6,4 +6,3 @@ pub mod wol;
 pub mod calls;
 mod neighbor;
 pub mod nebula_ble;
-pub mod wake_test;

@@ -172,15 +172,23 @@ async fn connect(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
     connect_remote(ip, true).await
 }
 
+async fn load_identity_async(ip: Ipv4Addr) -> Result<(AndroidTvRemoteIdentity, Option<Vec<u8>>), String> {
+    tokio::task::spawn_blocking(move || load_identity(ip))
+        .await.map_err(|_| "Identity loading failed.".to_string())?
+}
+
+async fn connect_identity(ip: Ipv4Addr, identity: &AndroidTvRemoteIdentity, pin: Option<&[u8]>) -> Result<AndroidTvRemote, String> {
+    timeout(NETWORK_TIMEOUT, AndroidTvRemote::connect_address_with_pin(
+        SocketAddr::new(IpAddr::V4(ip), 6466), identity, AndroidTvRemoteClientInfo::default(), pin))
+        .await.map_err(|_| "Remote connection timed out.".to_string())?
+        .map_err(|e| format!("Remote connection failed: {e}"))
+}
+
 // Keep neighbour discovery off the interactive key delivery path. When it
 // is requested, use the exact certificate pin that authenticated this session.
 async fn connect_remote(ip: Ipv4Addr, learn_mac: bool) -> Result<AndroidTvRemote, String> {
-    let (identity, pin) = tokio::task::spawn_blocking(move || load_identity(ip))
-        .await.map_err(|_| "Identity loading failed.".to_string())??;
-    let remote = timeout(NETWORK_TIMEOUT, AndroidTvRemote::connect_address_with_pin(
-        SocketAddr::new(IpAddr::V4(ip), 6466), &identity, AndroidTvRemoteClientInfo::default(), pin.as_deref()))
-        .await.map_err(|_| "Remote connection timed out.".to_string())?
-        .map_err(|e| format!("Remote connection failed: {e}"))?;
+    let (identity, pin) = load_identity_async(ip).await?;
+    let remote = connect_identity(ip, &identity, pin.as_deref()).await?;
     if learn_mac && remote.is_connected() {
         if let Some(pin) = pin.as_deref() {
             let _ = timeout(Duration::from_secs(3), neighbor::learn(ip, pin)).await;
@@ -383,17 +391,16 @@ async fn run_keys(ip: Ipv4Addr, mut queue: mpsc::Receiver<QueuedCommand>, mut ca
 
 /// A fresh PIN-bound handshake is the only evidence used to select a power
 /// action or authorize a second POWER press.
-async fn connect_power(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
-    connect_power_with_timeout(ip, NETWORK_TIMEOUT).await
+fn require_pinned_identity(ip: Ipv4Addr) -> Result<(), String> {
+    let (_, pin) = load_identity(ip)?;
+    pin.map(|_| ()).ok_or_else(|| "Register the network remote again for PIN-bound power verification.".into())
 }
 
-async fn connect_power_with_timeout(ip: Ipv4Addr, limit: Duration) -> Result<AndroidTvRemote, String> {
-    let (identity, pin) = load_identity(ip)?;
+async fn connect_power(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
+    let (identity, pin) = load_identity_async(ip).await?;
     let pin = pin.ok_or("Register the remote again to enable pinned power verification.")?;
-    let remote = timeout(limit, AndroidTvRemote::connect_address_with_pin(
-        SocketAddr::new(IpAddr::V4(ip), 6466), &identity, AndroidTvRemoteClientInfo::default(), Some(&pin)))
-        .await.map_err(|_| "Power verification connection timed out.")?
-        .map_err(|e| format!("Power verification unavailable: {e}"))?;
+    let remote = connect_identity(ip, &identity, Some(&pin)).await
+        .map_err(|error| format!("Power verification unavailable: {error}"))?;
     if !remote.is_connected() { return Err("Remote disconnected; power unknown.".into()); }
     Ok(remote)
 }
@@ -475,7 +482,7 @@ async fn toggle_power_with_session(config: crate::config::Config, session: &mut 
     };
     let mut initial = "No registered network remote; power unknown.".to_owned();
     if let Some(ip) = ip.filter(|ip| has_identity(*ip)) {
-        if let Err(error) = require_test_identity(ip) { return (false, Err(error)); }
+        if let Err(error) = require_pinned_identity(ip) { return (false, Err(error)); }
         // Use the popup's existing connection just as the Back button does.
         // Establish a settled interactive connection only when needed.
         if session.as_ref().is_none_or(|remote| !remote.is_connected() || !remote.is_certificate_pinned()) {
@@ -566,6 +573,37 @@ async fn wait_for_mute_state(
     }).await.ok().flatten()
 }
 
+// Mute and unmute share the same guarded toggle and confirmation path.
+async fn set_muted(remote: &AndroidTvRemote, desired: bool) -> (bool, String) {
+    let action = if desired { "Mute" } else { "Unmute" };
+    let state = if desired { "muted" } else { "unmuted" };
+    let current = || remote.volume().map(|volume| volume.muted)
+        .filter(|_| remote.is_connected() && remote.powered_on());
+    if !remote.is_connected() || !remote.powered_on() {
+        return (false, format!("{action} skipped: projector is not confirmed awake."));
+    }
+    let mut events = remote.subscribe();
+    let observed = wait_for_mute_state(&mut events, current).await;
+    match observed.and_then(|_| current()) {
+        Some(value) if value == desired => return (false, format!("Already {state}; no key sent.")),
+        None => return (false, format!("{action} skipped: sound or power state unknown.")),
+        Some(_) => {}
+    }
+    match timeout(Duration::from_secs(6), remote.press_key(Key::Mute.code())).await {
+        Ok(Ok(())) => {
+            let confirmed = wait_for_mute_state(&mut events, || current().filter(|value| *value == desired)).await.is_some();
+            let report = if confirmed {
+                format!("{action} key sent; projector reports {state}.")
+            } else {
+                format!("{action} key sent; sound outcome not confirmed.")
+            };
+            (confirmed, report)
+        }
+        Ok(Err(error)) => (false, format!("{action} failed: {error}; not retried.")),
+        Err(_) => (false, format!("{action} timed out; outcome unknown, not retried.")),
+    }
+}
+
 /// Explicit, generic media pause; mute only when current volume is known to be
 /// unmuted. Do not send power, play or toggle-playback keys.
 pub async fn interrupt(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<String, String> {
@@ -581,18 +619,15 @@ pub(crate) struct CallChanges {
     muted: bool,
 }
 
-fn call_pin_digest(ip: Ipv4Addr) -> Result<[u8; 32], String> {
-    use sha2::{Digest, Sha256};
-    let (_, pin) = load_identity(ip)?;
-    let pin = pin.ok_or("Re-register the projector for authenticated call restoration.")?;
-    Ok(Sha256::digest(pin).into())
-}
-
 pub(crate) async fn interrupt_tracked(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<(CallChanges, String), String> {
-    let mut changes = CallChanges { pin_digest: call_pin_digest(ip).ok(), ..CallChanges::default() };
-    // Use the same settled connection as the interactive remote; a cold
-    // session can otherwise dismiss its first key even after the handshake.
-    let remote = connect_interactive(ip).await?;
+    use sha2::{Digest, Sha256};
+    let (identity, pin) = load_identity_async(ip).await?;
+    let mut changes = CallChanges {
+        pin_digest: pin.as_deref().map(|pin| Sha256::digest(pin).into()),
+        ..CallChanges::default()
+    };
+    // Record the exact pin used to authenticate this settled connection.
+    let remote = settle_interactive(connect_identity(ip, &identity, pin.as_deref()).await?).await?;
     if !remote.is_connected() {
         return Err("Projector connection closed; no commands sent.".into());
     }
@@ -616,43 +651,9 @@ pub(crate) async fn interrupt_tracked(ip: Ipv4Addr, pause: bool, mute: bool) -> 
         }
     }
     if mute {
-        if !remote.is_connected() || !remote.powered_on() {
-            report.push("Mute skipped: projector is not confirmed awake.".into());
-        } else {
-            let mut events = remote.subscribe();
-            let muted = wait_for_mute_state(&mut events, || remote.volume().map(|volume| volume.muted)).await;
-            // Recheck the latest observed state before sending a toggle.
-            let current = if muted.is_some() && remote.is_connected() && remote.powered_on() {
-                remote.volume().map(|volume| volume.muted)
-            } else { None };
-            match current {
-                Some(false) => match timeout(Duration::from_secs(6), remote.press_key(Key::Mute.code())).await {
-                    Ok(Ok(())) => {
-                        let confirmed = timeout(Duration::from_secs(3), async {
-                            loop {
-                                if !remote.is_connected() || !remote.powered_on() { break false; }
-                                if remote.volume().is_some_and(|volume| volume.muted) { break true; }
-                                match events.recv().await {
-                                    Ok(AndroidTvRemoteEvent::Disconnected { .. } | AndroidTvRemoteEvent::PowerChanged { powered_on: false })
-                                    | Err(tokio::sync::broadcast::error::RecvError::Closed) => break false,
-                                    _ => {}
-                                }
-                            }
-                        }).await.unwrap_or(false);
-                        changes.muted = confirmed;
-                        report.push(if confirmed {
-                            "Mute key sent; projector reports muted.".into()
-                        } else {
-                            "Mute key sent; sound outcome not confirmed.".into()
-                        });
-                    }
-                    Ok(Err(error)) => report.push(format!("Mute failed: {error}; not retried.")),
-                    Err(_) => report.push("Mute timed out; outcome unknown, not retried.".into()),
-                },
-                Some(true) => report.push("Already muted; no mute key sent.".into()),
-                None => report.push("Mute skipped: mute state unavailable or projector disconnected.".into()),
-            }
-        }
+        let (confirmed, message) = set_muted(&remote, true).await;
+        changes.muted = confirmed;
+        report.push(message);
     }
     close(remote).await;
     Ok((changes, report.join(" ")))
@@ -665,47 +666,21 @@ pub(crate) async fn restore_call(ip: Ipv4Addr, changes: CallChanges) -> KeyResul
     // Require the same PIN-bound device. Never restore on an unpinned,
     // forgotten or changed identity, or if the projector is now in standby.
     use sha2::{Digest, Sha256};
-    let (identity, pin) = load_identity(ip)?;
+    let (identity, pin) = load_identity_async(ip).await?;
     let pin = pin.ok_or("Call restoration skipped: projector is not certificate-pinned.")?;
     let digest: [u8; 32] = Sha256::digest(&pin).into();
     if changes.pin_digest != Some(digest) {
         return Err("Call restoration skipped: projector identity changed or was unpinned.".into());
     }
-    let remote = timeout(NETWORK_TIMEOUT, AndroidTvRemote::connect_address_with_pin(
-        SocketAddr::new(IpAddr::V4(ip), 6466), &identity, AndroidTvRemoteClientInfo::default(), Some(&pin)))
-        .await.map_err(|_| "Call restoration connection timed out.")?
-        .map_err(|error| format!("Call restoration connection failed: {error}"))?;
-    let remote = settle_interactive(remote).await?;
+    let remote = settle_interactive(connect_identity(ip, &identity, Some(&pin)).await?).await?;
     if !remote.is_connected() || !remote.powered_on() {
         close(remote).await;
         return Ok("Restoration skipped: projector not confirmed awake.".into());
     }
     let mut report: Vec<String> = Vec::new();
     if changes.muted {
-        let mut events = remote.subscribe();
-        let _ = wait_for_mute_state(&mut events, || remote.volume().map(|volume| volume.muted)).await;
-        match remote.volume().map(|volume| volume.muted).filter(|_| remote.is_connected() && remote.powered_on()) {
-            Some(true) => match timeout(Duration::from_secs(6), remote.press_key(Key::Mute.code())).await {
-                Ok(Ok(())) => {
-                    let confirmed = timeout(Duration::from_secs(3), async {
-                        loop {
-                            if !remote.is_connected() || !remote.powered_on() { break false; }
-                            if remote.volume().is_some_and(|volume| !volume.muted) { break true; }
-                            match events.recv().await {
-                                Ok(AndroidTvRemoteEvent::Disconnected { .. } | AndroidTvRemoteEvent::PowerChanged { powered_on: false })
-                                | Err(tokio::sync::broadcast::error::RecvError::Closed) => break false,
-                                _ => {}
-                            }
-                        }
-                    }).await.unwrap_or(false);
-                    report.push(if confirmed { "Projector reports unmuted.".into() } else { "Unmute sent; outcome unconfirmed.".into() });
-                }
-                Ok(Err(error)) => report.push(format!("Unmute failed: {error}; not retried.")),
-                Err(_) => report.push("Unmute timed out; not retried.".into()),
-            },
-            Some(false) => report.push("Already unmuted; no key sent.".into()),
-            None => report.push("Unmute skipped: sound or power state unknown.".into()),
-        }
+        let (_, message) = set_muted(&remote, false).await;
+        report.push(message);
     }
     if changes.pause_sent {
         if remote.is_connected() && remote.powered_on() {
@@ -754,27 +729,6 @@ pub async fn status(ip: Ipv4Addr) -> Result<String, String> {
 }
 
 /// Pinned power verification without neighbour learning or a power toggle.
-pub(crate) async fn test_observe(ip: Ipv4Addr, send_wakeup: bool) -> Result<bool, String> {
-    let remote = connect_power_with_timeout(ip, Duration::from_secs(5)).await?;
-    if send_wakeup && !remote.powered_on() {
-        match timeout(Duration::from_secs(3), remote.press_wake_key()).await {
-            Ok(Ok(())) => {},
-            Ok(Err(e)) => { close(remote).await; return Err(format!("Explicit WAKEUP send failed: {e}")); }
-            Err(_) => { close(remote).await; return Err("Explicit WAKEUP send timed out.".into()); }
-        }
-    }
-    let powered_on = remote.powered_on();
-    let connected = remote.is_connected();
-    close(remote).await;
-    if connected { Ok(powered_on) } else { Err("Remote disconnected; power unknown.".into()) }
-}
-
-pub(crate) fn require_test_identity(ip: Ipv4Addr) -> Result<(), String> {
-    let (_, pin) = load_identity(ip)?;
-    if pin.is_none() { return Err("Register the network remote again for PIN-bound power verification.".into()); }
-    Ok(())
-}
-
 /// Try the saved paired Bluetooth connection as an experimental wake transport.
 /// If the registered network endpoint becomes available, try BACK (never
 /// POWER) while it reports standby and observe the reported state.

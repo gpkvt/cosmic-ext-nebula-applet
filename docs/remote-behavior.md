@@ -132,7 +132,7 @@ The test may activate audio profiles and leaves the Bluetooth connection active.
 
 Do not send undocumented writes.
 
-## Wake testing and research
+## Wake testing
 
 ### Controlled WoWLAN test
 
@@ -145,30 +145,6 @@ Do not send undocumented writes.
 The saved-settings CLI reports the destination and source binding, or a routing error; it never consults remote power state. The explicit MAC CLI remains a low-level send using the supplied broadcast.
 
 If Wi-Fi sleeps completely, the physical remote may be the only available wake method. Local routing, firewall rules and AP isolation can affect discovery and UDP delivery.
-
-### Experimental wake-method research
-
-With the projector in standby and the phone remote app closed:
-
-```sh
-cosmic-ext-nebula-applet --find-wake
-```
-
-The tester reads the same private applet configuration, uses the saved Bluetooth MAC and projector IP, and reuses a single existing paired Bluetooth session. It attempts a bounded address-filtered refresh only if the paired record is absent.
-
-- No new pairing, unrelated device selection or interactive confirmation.
-- If the transport cannot be prepared, remaining Bluetooth sequences are not executed.
-- A valid pinned network identity allows automatic power confirmation.
-- Without one, an initially unreachable Remote v2 TCP service becoming reachable on two successive probes is a **network-online candidate** only.
-- An already reachable service without a power verifier cannot provide a transition; the tool stops without commands.
-
-Raw JSON BLE variants are hypotheses only. A single explicit POWER experiment remains available:
-
-```sh
-cosmic-ext-nebula-applet --test-ble-power MODE --confirmed-standby
-```
-
-The normal applet wake transport is unchanged.
 
 ## Call interruption
 

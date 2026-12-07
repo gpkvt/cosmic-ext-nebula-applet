@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove experimental wake CLI commands, the research runner, speculative BLE writes, and research-only Bluetooth discovery. Retain ordinary wake and read-only diagnostics. Remove unused vendored wire tracing and the unnecessary X.509 signature-verification feature.
+
 - Rename the outgoing-call option and reuse the incoming pause/mute choices. Track interruptions across ringing/talking and restore confirmed mute changes and transmitted pause after a verified KDE Connect call-end journal event. Require the original pinned projector identity and report end detection/restoration in Diag; document INFO logging and playback-state limitations.
 
 - Add an independent, default-off active-call mute option for KDE Connect call-in-progress notifications (outgoing or answered incoming). Keep incoming pause/mute settings unchanged, deduplicate actions separately, and show active-call detection counts in Diag.

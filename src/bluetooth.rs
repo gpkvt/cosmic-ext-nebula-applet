@@ -1,13 +1,9 @@
 //! BlueZ system D-Bus integration. No proprietary GATT writes are guessed.
 use crate::wol::Mac;
-use std::{collections::HashMap, time::Duration};
-use zbus::Variant;
+use std::time::Duration;
 use futures_util::{stream, StreamExt};
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 use zbus::{Connection, Proxy, fdo::ObjectManagerProxy};
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Action { WakeNebula, TestNebula(bool, crate::nebula_ble::TestMode) }
 
 #[derive(Clone, Debug)]
 pub struct Candidate {
@@ -112,99 +108,20 @@ fn paired_path(devices: &[KnownDevice], mac: Mac) -> Result<Option<String>, Stri
     }
 }
 
-/// One explicitly requested research session, bound to the exact saved
-/// already-paired device. No alternate devices or pairing/trust changes.
-pub(crate) struct WakeSession {
+// Never start discovery, pair or choose another address.
+struct SavedDevice {
     connection: Connection,
     path: String,
     mac: Mac,
 }
-
-impl WakeSession {
-    pub(crate) async fn open(mac: Mac) -> Result<Self, String> {
-        timeout(Duration::from_secs(40), Self::open_inner(mac)).await
-            .map_err(|_| "Saved Bluetooth transport preparation timed out; no wake sequence executed.".to_owned())?
-    }
-
-    async fn open_inner(mac: Mac) -> Result<Self, String> {
-        let connection = Connection::system().await.map_err(|e| format!("System D-Bus unavailable: {e}"))?;
-        let manager = ObjectManagerProxy::new(&connection, "org.bluez", "/").await.map_err(|e| format!("BlueZ unavailable: {e}"))?;
-        let objects = manager.get_managed_objects().await.map_err(|e| format!("Cannot enumerate BlueZ adapters: {e}"))?;
-        let path = if let Some(path) = lookup_saved(&connection, &objects, mac).await? {
-            path
-        } else {
-            // Recover only the configured device's record when it is missing.
-            // This is a finite address-filtered refresh, not a pairing flow.
-            let mut powered = Vec::new();
-            for path in adapter_paths(&objects) {
-                let adapter = Proxy::new(&connection, "org.bluez", path.as_str(), "org.bluez.Adapter1").await.map_err(|e| e.to_string())?;
-                if adapter.get_property::<bool>("Powered").await.map_err(|e| e.to_string())? { powered.push(path); }
-            }
-            let [adapter_path] = powered.as_slice() else {
-                return Err("Cannot refresh the saved device: exactly one powered Bluetooth adapter is required.".into());
-            };
-            let adapter = Proxy::new(&connection, "org.bluez", adapter_path.as_str(), "org.bluez.Adapter1").await.map_err(|e| e.to_string())?;
-            let address = mac.to_string();
-            let filter: HashMap<&str, Variant<'_>> = HashMap::from([
-                ("Pattern", Variant::from(address.as_str())), ("Transport", Variant::from("auto"))
-            ]);
-            timeout(Duration::from_secs(4), adapter.call::<_, _, ()>("SetDiscoveryFilter", &(filter,))).await
-                .map_err(|_| "Saved-address refresh filter timed out.")?.map_err(|e| format!("Saved-address refresh filter failed: {e}"))?;
-            timeout(Duration::from_secs(4), adapter.call::<_, _, ()>("StartDiscovery", &())).await
-                .map_err(|_| "Saved-address refresh could not start.")?.map_err(|e| format!("Saved-address refresh failed: {e}"))?;
-            let result = async {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
-                loop {
-                    let snapshot = manager.get_managed_objects().await.map_err(|e| e.to_string())?;
-                    if let Some(path) = lookup_saved(&connection, &snapshot, mac).await? { break Ok(path); }
-                    if tokio::time::Instant::now() >= deadline {
-                        break Err(format!("BlueZ has no paired device record for saved target {mac}, even after an address-filtered refresh. No wake sequence executed."));
-                    }
-                    sleep(Duration::from_millis(500)).await;
-                }
-            }.await;
-            let stopped = timeout(Duration::from_secs(3), adapter.call::<_, _, ()>("StopDiscovery", &())).await;
-            if !matches!(stopped, Ok(Ok(()))) {
-                return Err("Saved-address refresh cleanup failed; closing the session.".into());
-            }
-            result?
-        };
-        drop(manager);
-        Ok(Self { connection, path, mac })
-    }
-
-    pub(crate) async fn check(&self) -> Result<(), String> {
-        let proxy = Proxy::new(&self.connection, "org.bluez", self.path.as_str(), "org.bluez.Device1").await.map_err(|e| e.to_string())?;
-        let address: String = proxy.get_property("Address").await.map_err(|e| e.to_string())?;
-        if Mac::parse(&address)? != self.mac || !proxy.get_property::<bool>("Paired").await.map_err(|e| e.to_string())? {
-            return Err("Saved Bluetooth identity or pairing changed; aborting remaining Bluetooth tests.".into());
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn attempt(&self, action: Action) -> Result<String, String> {
-        self.check().await?;
-        timeout(Duration::from_secs(40), async {
-            match action {
-                Action::WakeNebula => crate::nebula_ble::wake_connection(&self.connection, &self.path, self.mac).await,
-                Action::TestNebula(power, mode) => crate::nebula_ble::test_key(&self.connection, &self.path, self.mac, power, mode).await,
-            }
-        }).await.map_err(|_| "Bluetooth attempt timed out; outcome unknown.".to_owned())?
-    }
-}
-
-// Normal applet operations never start discovery, pair or choose another
-// address. The explicitly invoked research session retains its own refresh.
-async fn open_saved(mac: Mac) -> Result<WakeSession, String> {
+async fn open_saved(mac: Mac) -> Result<SavedDevice, String> {
     let connection = Connection::system().await.map_err(|e| format!("System D-Bus unavailable: {e}"))?;
     let manager = ObjectManagerProxy::new(&connection, "org.bluez", "/").await.map_err(|e| format!("BlueZ unavailable: {e}"))?;
     let objects = manager.get_managed_objects().await.map_err(|e| format!("Cannot enumerate BlueZ devices: {e}"))?;
     let path = lookup_saved(&connection, &objects, mac).await?
         .ok_or_else(|| format!("No paired BlueZ record for saved address {mac}. Manage pairing in COSMIC Bluetooth settings, then refresh paired devices in the applet."))?;
     drop(manager);
-    let session = WakeSession { connection, path, mac };
-    session.check().await?;
-    Ok(session)
+    Ok(SavedDevice { connection, path, mac })
 }
 
 pub async fn wake(mac: Mac) -> Result<String, String> {

@@ -161,15 +161,6 @@ impl AndroidTvRemote {
         self.send_key(key_code, AndroidTvKeyAction::Press).await
     }
 
-    /// Inject Android's wake-up key.
-    ///
-    /// Success confirms frame delivery only; observe [`powered_on`](Self::powered_on)
-    /// or events when semantic confirmation is required.
-    pub async fn press_wake_key(&self) -> Result<(), AndroidTvError> {
-        self.require_feature(AndroidTvRemoteFeatures::POWER, "power")?;
-        self.press_key(AndroidTvKeyCode::WAKEUP).await
-    }
-
     /// Inject Android's sleep key, with frame-delivery rather than semantic
     /// success semantics.
     pub async fn press_sleep_key(&self) -> Result<(), AndroidTvError> {
