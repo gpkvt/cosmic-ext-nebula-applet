@@ -319,7 +319,6 @@ where
             biased;
             frame = reader.read_frame() => {
                 let frame = frame?;
-                trace_inbound_frame("established session", frame);
                 let message = RemoteMessage::decode(frame)
                     .map_err(|error| protocol_error(format!("decode remote message: {error}")))?;
                 handle_inbound(message, &mut writer, events, power, volume).await?;
@@ -426,7 +425,6 @@ where
     let frame = timeout(EXCHANGE_TIMEOUT, reader.read_frame())
         .await
         .map_err(|_| AndroidTvError::TimedOut(operation))??;
-    trace_inbound_frame(operation, frame);
     RemoteMessage::decode(frame)
         .map_err(|error| protocol_error(format!("decode {operation}: {error}")))
 }
@@ -473,73 +471,10 @@ fn validated_volume(volume: RemoteVolume) -> Result<AndroidTvVolume, AndroidTvEr
     })
 }
 
-fn trace_inbound_frame(operation: &'static str, frame: &[u8]) {
-    tracing::trace!(
-        target: "chromiacast::android_tv::remote::wire",
-        operation,
-        frame_bytes = frame.len(),
-        top_level_fields = ?top_level_field_numbers(frame),
-        "received Remote Service message"
-    );
-}
-
-fn top_level_field_numbers(mut bytes: &[u8]) -> Option<Vec<u32>> {
-    let mut fields = Vec::new();
-    while !bytes.is_empty() {
-        let key = take_varint(&mut bytes)?;
-        let field = u32::try_from(key >> 3).ok()?;
-        if field == 0 {
-            return None;
-        }
-        fields.push(field);
-        match key & 0x07 {
-            0 => {
-                take_varint(&mut bytes)?;
-            }
-            1 => bytes = bytes.get(8..)?,
-            2 => {
-                let length = usize::try_from(take_varint(&mut bytes)?).ok()?;
-                bytes = bytes.get(length..)?;
-            }
-            5 => bytes = bytes.get(4..)?,
-            _ => return None,
-        }
-    }
-    Some(fields)
-}
-
-fn take_varint(bytes: &mut &[u8]) -> Option<u64> {
-    let mut value = 0_u64;
-    for shift in (0..=63).step_by(7) {
-        let byte = *bytes.first()?;
-        *bytes = bytes.get(1..)?;
-        if shift == 63 && byte > 1 {
-            return None;
-        }
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::proto::{RemotePingRequest, RemoteStart};
     use super::*;
-
-    #[test]
-    fn diagnostic_field_scanner_reports_fields_without_payloads() {
-        let frame = [
-            0x42, 0x02, 0x08, 0x49, // field 8: ping request
-            0xa2, 0x01, 0x03, 0x0a, 0x01, b'x', // field 20: IME/app state
-            0x95, 0x06, 0, 0, 0, 0, // field 98: unknown fixed32 extension
-        ];
-        assert_eq!(top_level_field_numbers(&frame), Some(vec![8, 20, 98]));
-        assert_eq!(top_level_field_numbers(&[0x82]), None);
-        assert_eq!(top_level_field_numbers(&[0]), None);
-    }
 
     fn server_configure(features: AndroidTvRemoteFeatures) -> RemoteMessage {
         RemoteMessage {
