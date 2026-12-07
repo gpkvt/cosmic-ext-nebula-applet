@@ -3,8 +3,11 @@
 ## Unreleased
 
 - Reject duplicate applet instances before starting the UI or call monitor. Use a standard-library nonblocking file lock in the private user runtime directory, released automatically on process exit; keep CLI commands independent. Add isolated locking and restart regression tests.
+- Fix review findings: preserve unknown power on disconnected Status checks and label legacy unpinned status; avoid latching no-op standard KDE Connect interruptions, report journal termination and honor COSMIC Connect precedence on incoming journal events; register the newly saved IP instead of the previous draft target; confine staged uninstall to DESTDIR without sudo. Add regression tests for no-op restoration and staged uninstall.
 
 - Use the existing interactive readiness window for fresh power connections, avoid unnecessary duplicate handshakes, and allow one connection-only retry before manual Power sends any key. Keep a selected standby action from falling through to wake and preserve actual POWER send failures in Diag. Existing standby retry limits and timer confirmation rules remain unchanged.
+
+- Recheck reported power and mute preconditions inside the remote transport immediately before guarded writes, preventing queued automatic actions from using superseded state. Keep ordinary explicit remote keys and existing Power sequencing unchanged. Add isolated duplex regression tests.
 
 - Add a recognizable arrow-entering-circle source icon to the Input button while retaining its text label, tooltip and existing navigation-row geometry. Render Back, Home and Input with a shared native 16px symbolic-icon size and 15px labels.
 

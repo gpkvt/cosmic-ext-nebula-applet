@@ -849,8 +849,9 @@ impl cosmic::Application for App {
                 return self.operation(bluetooth::probe(mac));
             }
             Message::Pair => {
-                let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
                 if !self.persist_settings(true) { return self.fail("Correct the unsaved settings before registration.".into()); }
+                // Read the target after saving, not from the previous config.
+                let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
                 return self.begin_registration(ip);
             }
             Message::Forget => {

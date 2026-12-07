@@ -2,6 +2,7 @@ import importlib.util
 import os
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -43,6 +44,26 @@ class RestartTests(unittest.TestCase):
         (self.parent / "exe").unlink()
         (self.parent / "exe").symlink_to("/usr/bin/bash")
         self.assertFalse(helper.is_applet(self.proc, self.target, self.uid))
+
+    def test_staged_uninstall_is_confined_to_destdir(self):
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as stage:
+            root = Path(stage)
+            targets = [
+                root / "usr/local/bin/cosmic-ext-nebula-applet",
+                root / "usr/share/applications/com.gpkvt.CosmicNebulaApplet.desktop",
+                root / "usr/share/icons/hicolor/scalable/apps/com.gpkvt.CosmicNebulaApplet.svg",
+            ]
+            for target in targets:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+            args = ["make", "uninstall", f"DESTDIR={stage}", "PREFIX=/usr/local",
+                    "BINDIR=/usr/local/bin", "DATADIR=/usr/share", "SUDO=false"]
+            # Verify the recipe before running anything; never remove live files.
+            dry_run = subprocess.check_output([*args, "-n"], cwd=repo, text=True)
+            self.assertEqual(dry_run.strip(), "rm -f " + " ".join(f'"{p}"' for p in targets))
+            subprocess.run(args, cwd=repo, check=True, capture_output=True)
+            self.assertTrue(all(not p.exists() for p in targets))
 
     def test_root_skips_restart(self):
         with patch.object(helper.os, "getuid", return_value=0), patch.object(helper.os, "pidfd_open") as open_fd:

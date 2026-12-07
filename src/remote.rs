@@ -319,12 +319,15 @@ async fn transmit_key(ip: Ipv4Addr, session: &mut Option<AndroidTvRemote>, key: 
         }
         // A closed channel before enqueue proves no key was transmitted.
         // Any failure after acceptance may have delivered the key.
-        match timeout(Duration::from_secs(6), remote.press_key(key.code())).await {
+        match timeout(Duration::from_secs(6), async {
+            if standby_only { remote.press_key_guarded(key.code(), false, None).await }
+            else { remote.press_key(key.code()).await }
+        }).await {
             Ok(Ok(())) => return Ok(format!("{key:?}: sent (device action not acknowledged).")),
             Ok(Err(error)) if attempt == 0 && can_retry_key(&error) => {
                 *session = None;
             }
-            Ok(Err(error)) if can_retry_key(&error) => {
+            Ok(Err(error)) if can_retry_key(&error) || matches!(error, AndroidTvError::StateChanged) => {
                 return Err(format!("{key:?}: not sent; {error}"));
             }
             Ok(Err(error)) => return Err(format!("{key:?}: transmission failed; outcome may be unknown: {error}")),
@@ -456,7 +459,7 @@ async fn standby_on(ip: Ipv4Addr, mut remote: AndroidTvRemote, expected: Option<
             return Ok("Projector reports standby; no further power key sent.".into());
         }
         let mut events = remote.subscribe();
-        let send_error = match timeout(Duration::from_secs(5), remote.press_power_key()).await {
+        let send_error = match timeout(Duration::from_secs(5), remote.press_power_if_on()).await {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(format!("POWER transmission failed: {error}.")),
             Err(_) => Some("POWER transmission timed out; outcome unknown.".into()),
@@ -638,7 +641,7 @@ async fn set_muted(remote: &AndroidTvRemote, desired: bool) -> (bool, String) {
         None => return (false, format!("{action} skipped: sound or power state unknown.")),
         Some(_) => {}
     }
-    match timeout(Duration::from_secs(6), remote.press_key(Key::Mute.code())).await {
+    match timeout(Duration::from_secs(6), remote.press_key_guarded(Key::Mute.code(), true, Some(!desired))).await {
         Ok(Ok(())) => {
             let confirmed = wait_for_mute_state(&mut events, || current().filter(|value| *value == desired)).await.is_some();
             let report = if confirmed {
@@ -668,6 +671,12 @@ pub(crate) struct CallChanges {
     muted: bool,
 }
 
+impl CallChanges {
+    pub(crate) fn needs_restore(&self) -> bool {
+        self.pause_sent || self.muted
+    }
+}
+
 pub(crate) async fn interrupt_tracked(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<(CallChanges, String), String> {
     use sha2::{Digest, Sha256};
     let (identity, pin) = load_identity_async(ip).await?;
@@ -687,7 +696,7 @@ pub(crate) async fn interrupt_tracked(ip: Ipv4Addr, pause: bool, mute: bool) -> 
     let mut report = Vec::new();
     if pause {
         if remote.is_connected() && remote.powered_on() {
-            match timeout(Duration::from_secs(6), remote.press_key(Key::Pause.code())).await {
+            match timeout(Duration::from_secs(6), remote.press_key_guarded(Key::Pause.code(), true, None)).await {
                 Ok(Ok(())) => {
                     changes.pause_sent = true;
                     report.push("Pause key sent; playback outcome unknown.".to_owned());
@@ -709,7 +718,7 @@ pub(crate) async fn interrupt_tracked(ip: Ipv4Addr, pause: bool, mute: bool) -> 
 }
 
 pub(crate) async fn restore_call(ip: Ipv4Addr, changes: CallChanges) -> KeyResult {
-    if !changes.pause_sent && !changes.muted {
+    if !changes.needs_restore() {
         return Ok("No confirmed mute or transmitted pause to restore.".into());
     }
     // Require the same PIN-bound device. Never restore on an unpinned,
@@ -735,7 +744,7 @@ pub(crate) async fn restore_call(ip: Ipv4Addr, changes: CallChanges) -> KeyResul
         if remote.is_connected() && remote.powered_on() {
             // Explicit MEDIA_PLAY, never a toggle. Actual prior playback state
             // and execution are not exposed by Android TV Remote v2.
-            match timeout(Duration::from_secs(6), remote.press_key(AndroidTvKeyCode::from_raw(126))).await {
+            match timeout(Duration::from_secs(6), remote.press_key_guarded(AndroidTvKeyCode::from_raw(126), true, None)).await {
                 Ok(Ok(())) => report.push("Play key sent after pause; playback outcome unknown.".into()),
                 Ok(Err(error)) => report.push(format!("Resume failed: {error}; not retried.")),
                 Err(_) => report.push("Resume timed out; not retried.".into()),
@@ -761,7 +770,14 @@ pub async fn status(ip: Ipv4Addr) -> Result<String, String> {
         });
     }
     let remote = connect(ip).await?;
+    if !remote.is_connected() {
+        close(remote).await;
+        return Err("Remote disconnected during status check; power state unknown.".into());
+    }
     let mut text = if remote.powered_on() { "Remote reports power on".to_owned() } else { "Remote reports power off/standby".to_owned() };
+    if !remote.is_certificate_pinned() {
+        text.push_str(" (legacy unpinned connection; re-register to verify identity)");
+    }
     if let Some(volume) = remote.volume() {
         text.push_str(&format!("; volume {}/{}{}", volume.level, volume.maximum, if volume.muted { " (muted)" } else { "" }));
     }
@@ -927,6 +943,14 @@ mod tests {
         assert!(error.contains(context));
         assert!(error.contains("No eligible MAC."));
         assert!(error.contains("Wake not confirmed."));
+    }
+
+    #[test]
+    fn only_actual_interruption_changes_need_restoration() {
+        assert!(!CallChanges::default().needs_restore());
+        assert!(!CallChanges { pin_digest: Some([1; 32]), ..CallChanges::default() }.needs_restore());
+        assert!(CallChanges { pause_sent: true, ..CallChanges::default() }.needs_restore());
+        assert!(CallChanges { muted: true, ..CallChanges::default() }.needs_restore());
     }
 
     #[test]
