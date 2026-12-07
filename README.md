@@ -233,7 +233,7 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/cosmic-ext-nebula-applet/
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for bug reports, feature requests, development and pull request requirements. Report vulnerabilities according to [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for bug reports, feature requests, development and pull request requirements. Report vulnerabilities according to [SECURITY.md](SECURITY.md). See [AUTHORS.md](AUTHORS.md) for credits and [AI_USAGE.md](AI_USAGE.md) for development transparency.
 
 ## Development
 

@@ -6,6 +6,10 @@
 
 <!-- List checks actually run and their results. Include hardware observations only if tested. Explain skipped or unavailable checks. -->
 
+## AI assistance
+
+<!-- If substantially AI-assisted, disclose the tool, scope and verification. Otherwise state not applicable. See AI_USAGE.md. -->
+
 ## Checklist
 
 - [ ] The change is focused, simple and avoids unnecessary dependencies.

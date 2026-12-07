@@ -10,7 +10,7 @@ Contributions to COSMIC Nebula Applet are welcome. Bug reports, documentation fi
 - Include your applet version or commit, operating system, COSMIC version, projector model/firmware and clear reproduction steps. Use Settings → Diag for relevant diagnostics.
 - Redact private IP/MAC addresses, device names, phone numbers, caller information, pairing PINs, certificates, private keys and credentials. Do not upload identity files or entire configuration directories.
 
-Report security vulnerabilities using [SECURITY.md](SECURITY.md), not a public issue.
+Report security vulnerabilities using [SECURITY.md](SECURITY.md), not a public issue. See [AI_USAGE.md](AI_USAGE.md) for AI-assisted contribution requirements and [AUTHORS.md](AUTHORS.md) for attribution.
 
 ## Development
 
