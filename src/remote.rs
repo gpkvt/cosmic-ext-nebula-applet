@@ -480,10 +480,28 @@ fn describe_magic_fallback(context: String, result: KeyResult) -> KeyResult {
         .map_err(|error| format!("{context} WoWLAN unavailable: {error} Wake not confirmed."))
 }
 
+// Remote v2 may report volume after the initial power handshake. Subscribe
+// before reading the current state so a late volume frame is not missed.
+async fn wait_for_mute_state(
+    events: &mut tokio::sync::broadcast::Receiver<AndroidTvRemoteEvent>,
+    current: impl Fn() -> Option<bool>,
+) -> Option<bool> {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(muted) = current() { return Some(muted); }
+            match events.recv().await {
+                Ok(AndroidTvRemoteEvent::Disconnected { .. } | AndroidTvRemoteEvent::PowerChanged { powered_on: false })
+                | Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                _ => {}
+            }
+        }
+    }).await.ok().flatten()
+}
+
 /// Explicit, generic media pause; mute only when current volume is known to be
 /// unmuted. Do not send power, play or toggle-playback keys.
 pub async fn interrupt(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<String, String> {
-    let remote = connect(ip).await?;
+    let remote = connect_remote(ip, false).await?;
     if !remote.powered_on() {
         close(remote).await;
         return Ok("Projector reports standby; no commands sent.".into());
@@ -496,7 +514,13 @@ pub async fn interrupt(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<String, 
         }
     }
     if mute && remote.powered_on() {
-        match remote.volume().map(|volume| volume.muted) {
+        let mut events = remote.subscribe();
+        let muted = wait_for_mute_state(&mut events, || remote.volume().map(|volume| volume.muted)).await;
+        // Recheck the latest observed state before sending a toggle.
+        let current = if muted.is_some() && remote.is_connected() && remote.powered_on() {
+            remote.volume().map(|volume| volume.muted)
+        } else { None };
+        match current {
             Some(false) => match timeout(Duration::from_secs(3), remote.press_key(Key::Mute.code())).await {
                 Ok(Ok(())) => report.push("Mute key sent; sound outcome not confirmed."),
                 _ => report.push("Mute key failed or timed out; not retried."),
@@ -742,6 +766,29 @@ mod tests {
         assert_eq!(projector_wake_key(Some(true)), None);
         assert_eq!(projector_wake_key(None), None);
     }
+    #[tokio::test]
+    async fn call_mute_waits_for_late_volume_state() {
+        use std::cell::Cell;
+        use chromiacast::android_tv::AndroidTvVolume;
+        let (sender, mut events) = tokio::sync::broadcast::channel(4);
+        let current = Cell::new(None);
+        let (_, muted) = tokio::join!(async {
+            tokio::task::yield_now().await;
+            current.set(Some(false));
+            sender.send(AndroidTvRemoteEvent::VolumeChanged(AndroidTvVolume {
+                level: 5, maximum: 10, muted: false,
+            })).unwrap();
+        }, wait_for_mute_state(&mut events, || current.get()));
+        assert_eq!(muted, Some(false));
+    }
+
+    #[tokio::test]
+    async fn call_mute_aborts_wait_when_projector_enters_standby() {
+        let (sender, mut events) = tokio::sync::broadcast::channel(4);
+        sender.send(AndroidTvRemoteEvent::PowerChanged { powered_on: false }).unwrap();
+        assert_eq!(wait_for_mute_state(&mut events, || None).await, None);
+    }
+
     #[test]
     fn only_definitely_unsent_keys_can_be_retried() {
         assert!(can_retry_key(&AndroidTvError::KeyNotSent));
