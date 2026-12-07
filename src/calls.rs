@@ -6,19 +6,79 @@ use futures_util::TryStreamExt;
 use std::{collections::HashMap, net::Ipv4Addr, sync::Mutex, time::{Duration, Instant}};
 use zbus::{Connection, MessageStream, Variant};
 
-// Only operational status, never notification content or caller identity.
-static STATUS: Mutex<String> = Mutex::new(String::new());
-
-fn set_status(message: impl Into<String>) {
-    if let Ok(mut status) = STATUS.lock() { *status = message.into(); }
+// No notification text, caller identity, sender names or PIDs are retained
+// in diagnostics. Counters survive monitor restarts until applet exit.
+#[derive(Clone, Debug)]
+pub struct Diagnostics {
+    pub monitor: String,
+    pub notifications: u64,
+    pub incoming: u64,
+    pub detected: u64,
+    pub rejected: u64,
+    pub duplicates: u64,
+    pub last_detection: String,
+    pub last_interruption: String,
+    last_candidate: Option<Instant>,
+    last_verified: Option<Instant>,
 }
+impl Diagnostics {
+    const fn new() -> Self {
+        Self {
+            monitor: String::new(), notifications: 0, incoming: 0, detected: 0,
+            rejected: 0, duplicates: 0, last_detection: String::new(),
+            last_interruption: String::new(), last_candidate: None, last_verified: None,
+        }
+    }
 
-pub fn status() -> String {
-    STATUS.lock().map(|status| status.clone()).unwrap_or_default()
+    fn candidate(&mut self) {
+        self.incoming = self.incoming.saturating_add(1);
+        self.last_candidate = Some(Instant::now());
+        self.last_detection = "Incoming-call notification matched; verifying sender.".into();
+    }
+
+    fn verified(&mut self) {
+        self.detected = self.detected.saturating_add(1);
+        self.last_verified = Some(Instant::now());
+        self.last_detection = "Incoming call detected and sender verified.".into();
+    }
+
+    fn reject(&mut self, reason: &str) {
+        self.rejected = self.rejected.saturating_add(1);
+        self.last_detection = reason.into();
+    }
+
+    pub fn detection_report(&self) -> String {
+        let age = |when: Option<Instant>| when.map(|time| format!("{} s ago", time.elapsed().as_secs()))
+            .unwrap_or_else(|| "never".into());
+        format!("KDE Connect notifications: {}\nIncoming-call matches: {} (last: {})\nVerified incoming calls: {} (last: {})\nRejected: {} · Duplicates: {}\n{}",
+            self.notifications, self.incoming, age(self.last_candidate), self.detected,
+            age(self.last_verified), self.rejected, self.duplicates,
+            if self.last_detection.is_empty() { "No incoming call detected since applet start." } else { &self.last_detection })
+    }
+}
+static DIAGNOSTICS: Mutex<Diagnostics> = Mutex::new(Diagnostics::new());
+
+fn update(f: impl FnOnce(&mut Diagnostics)) {
+    if let Ok(mut state) = DIAGNOSTICS.lock() { f(&mut state); }
+}
+fn set_monitor(message: impl Into<String>) {
+    update(|state| state.monitor = message.into());
+}
+fn set_interruption(message: impl Into<String>) {
+    update(|state| state.last_interruption = message.into());
+}
+pub fn diagnostics() -> Diagnostics {
+    DIAGNOSTICS.lock().map(|state| state.clone()).unwrap_or_else(|_| Diagnostics::new())
 }
 
 const KDE_SERVICE: &str = "io.github.hepp3n.kdeconnect";
 const RULE: &str = "type='method_call',interface='org.freedesktop.Notifications',member='Notify',path='/org/freedesktop/Notifications',arg0='KDE Connect'";
+// Observe new unique bus names so notify-rust's short-lived connection can
+// be authenticated before Notify arrives. No unrelated message bodies are
+// monitored apart from the bus daemon's ownership-change metadata.
+const OWNER_RULE: &str = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',path='/org/freedesktop/DBus'";
+const CREDENTIAL_TTL: Duration = Duration::from_secs(30);
+const CREDENTIAL_LIMIT: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Options { ip: Ipv4Addr, pause: bool, mute: bool }
@@ -36,92 +96,201 @@ fn incoming(app: &str, summary: &str) -> bool {
 }
 
 async fn process_id(connection: &Connection, name: &str) -> Option<u32> {
-    let reply = tokio::time::timeout(Duration::from_secs(2), connection.call_method(
+    let reply = tokio::time::timeout(Duration::from_millis(750), connection.call_method(
         Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"),
         "GetConnectionUnixProcessID", &(name,),
     )).await.ok()?.ok()?;
     reply.body().deserialize().ok()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ServiceIdentity { owner: String, pid: u32 }
+
+async fn service_identity(connection: &Connection) -> Option<ServiceIdentity> {
+    let reply = tokio::time::timeout(Duration::from_millis(750), connection.call_method(
+        Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"),
+        "GetNameOwner", &(KDE_SERVICE,),
+    )).await.ok()?.ok()?;
+    let owner: String = reply.body().deserialize().ok()?;
+    let pid = process_id(connection, &owner).await?;
+    Some(ServiceIdentity { owner, pid })
+}
+
+#[derive(Default)]
+struct VerifiedSenders {
+    service: Option<ServiceIdentity>,
+    names: HashMap<String, Instant>,
+}
+impl VerifiedSenders {
+    fn set_service(&mut self, service: Option<ServiceIdentity>) {
+        if self.service != service {
+            self.names.clear();
+            self.service = service;
+        }
+    }
+    fn prune(&mut self) {
+        self.names.retain(|_, seen| seen.elapsed() < CREDENTIAL_TTL);
+    }
+    fn remember(&mut self, name: &str, pid: Option<u32>) {
+        self.prune();
+        if self.service.as_ref().is_some_and(|service| pid == Some(service.pid)) {
+            if self.names.len() >= CREDENTIAL_LIMIT {
+                if let Some(oldest) = self.names.iter().min_by_key(|(_, seen)| *seen).map(|(name, _)| name.clone()) {
+                    self.names.remove(&oldest);
+                }
+            }
+            self.names.insert(name.to_owned(), Instant::now());
+        }
+    }
+    fn verified(&mut self, name: &str) -> bool {
+        self.prune();
+        self.service.as_ref().is_some_and(|service| service.owner == name || self.names.contains_key(name))
+    }
+}
+
 async fn run(options: Options) -> Result<(), String> {
     let verifier = Connection::session().await.map_err(|_| "Session bus unavailable.")?;
     let monitor = Connection::session().await.map_err(|_| "Session bus unavailable.")?;
-    // Subscribe before enabling monitoring so notifications immediately after
-    // BecomeMonitor are not lost before the stream is activated.
     let mut stream = MessageStream::from(monitor.clone());
+    let mut senders = VerifiedSenders::default();
+    senders.set_service(service_identity(&verifier).await);
+    // NameOwnerChanged is delivered before Notify from a newly connected
+    // client. Capture only verified KDE Connect names, bounded and short lived.
     tokio::time::timeout(Duration::from_secs(3), monitor.call_method(
         Some("org.freedesktop.DBus"), "/org/freedesktop/DBus",
-        Some("org.freedesktop.DBus.Monitoring"), "BecomeMonitor", &(vec![RULE], 0u32)))
+        Some("org.freedesktop.DBus.Monitoring"), "BecomeMonitor", &(vec![RULE, OWNER_RULE], 0u32)))
         .await.map_err(|_| "Notification monitor setup timed out.")?
         .map_err(|_| "Session bus denied notification monitoring.")?;
-    set_status("Listening for incoming KDE Connect calls.");
+    set_monitor(if senders.service.is_some() {
+        "Listening for KDE Connect incoming calls; service identified."
+    } else {
+        "Listening for KDE Connect incoming calls; service not currently registered."
+    });
     let mut last_attempt: Option<Instant> = None;
+    let mut action: Option<tokio::task::JoinHandle<()>> = None;
     while Options::load() == Some(options) {
         let message = match tokio::time::timeout(Duration::from_secs(2), stream.try_next()).await {
             Ok(Ok(Some(message))) => message,
             Ok(Ok(None)) | Ok(Err(_)) => return Err("Notification monitor disconnected.".into()),
-            Err(_) => continue,
+            Err(_) => {
+                let current = service_identity(&verifier).await;
+                senders.set_service(current);
+                set_monitor(if senders.service.is_some() {
+                    "Listening for KDE Connect incoming calls; service identified."
+                } else {
+                    "Listening for KDE Connect incoming calls; service not currently registered."
+                });
+                continue;
+            }
         };
         let header = message.header();
+        if header.interface().is_some_and(|v| v.as_str() == "org.freedesktop.DBus")
+            && header.member().is_some_and(|v| v.as_str() == "NameOwnerChanged")
+            && header.sender().is_some_and(|v| v.as_str() == "org.freedesktop.DBus") {
+            if let Ok((name, old, new)) = message.body().deserialize::<(String, String, String)>() {
+                if name == KDE_SERVICE {
+                    senders.set_service(service_identity(&verifier).await);
+                } else if name.starts_with(':') && old.is_empty() && new == name && senders.service.is_some() {
+                    // Query this unique connection before it sends its short-lived notification.
+                    let pid = process_id(&verifier, &name).await;
+                    senders.remember(&name, pid);
+                }
+            }
+            continue;
+        }
         if !header.interface().is_some_and(|v| v.as_str() == "org.freedesktop.Notifications")
             || !header.member().is_some_and(|v| v.as_str() == "Notify") { continue; }
-        let Some(sender) = header.sender() else { continue; };
-        // notify-rust may use its own bus connection. Verify its Unix PID
-        // matches the current KDE Connect service rather than trust appname.
+        update(|state| state.notifications = state.notifications.saturating_add(1));
         let body = message.body();
-        // Keep notification contents inside this scope, never log, persist
-        // or pass caller details to a remote command.
+        // Inspect only the first four fields semantically. Do not retain or
+        // log the body, notification hints, actions, or any caller data.
         let is_call = {
             type Notify<'a> = (&'a str, u32, &'a str, &'a str, &'a str, Vec<&'a str>, HashMap<&'a str, Variant<'a>>, i32);
             match body.deserialize::<Notify<'_>>() {
                 Ok((app, _, _, summary, _, _, _, _)) => incoming(app, summary),
-                Err(_) => false,
+                Err(_) => {
+                    update(|state| state.last_detection = "KDE Connect notification received, but Notify arguments could not be decoded.".into());
+                    false
+                }
             }
         };
         if !is_call || Options::load() != Some(options) { continue; }
-        let Some(service_pid) = process_id(&verifier, KDE_SERVICE).await else {
-            set_status("Incoming notification ignored: KDE Connect service unavailable.");
+        update(Diagnostics::candidate);
+        let Some(sender) = header.sender() else {
+            update(|state| state.reject("Incoming-call match rejected: missing sender."));
             continue;
         };
-        if process_id(&verifier, sender.as_str()).await != Some(service_pid) {
-            set_status("Incoming notification ignored: sender could not be verified.");
+        // Query the short-lived sender FIRST rather than spending its
+        // remaining lifetime looking up the stable service. Recheck the
+        // service owner so cached evidence cannot survive a service restart.
+        let (pid, current) = tokio::join!(process_id(&verifier, sender.as_str()), service_identity(&verifier));
+        senders.set_service(current);
+        senders.remember(sender.as_str(), pid);
+        if !senders.verified(sender.as_str()) {
+            update(|state| state.reject(if senders.service.is_none() {
+                "Incoming-call match rejected: KDE Connect service unavailable."
+            } else {
+                "Incoming-call match rejected: notification sender could not be authenticated (possibly disconnected)."
+            }));
             continue;
         }
-        if Options::load() != Some(options) { continue; }
-        if last_attempt.is_some_and(|last| last.elapsed() < Duration::from_secs(10)) { continue; }
+        update(Diagnostics::verified);
+        if Options::load() != Some(options) {
+            set_interruption("Skipped: call settings changed.");
+            continue;
+        }
+        if last_attempt.is_some_and(|last| last.elapsed() < Duration::from_secs(10))
+            || action.as_ref().is_some_and(|task| !task.is_finished()) {
+            update(|state| state.duplicates = state.duplicates.saturating_add(1));
+            continue;
+        }
         last_attempt = Some(Instant::now());
         if !remote::has_identity(options.ip) {
-            set_status("Incoming call detected; projector is not registered.");
+            set_interruption("Skipped: projector is not registered.");
             continue;
         }
-        set_status("Incoming call detected; checking projector.");
-        // Bounded action; never retry a potentially delivered mute toggle.
-        let outcome = remote::interrupt(options.ip, options.pause, options.mute).await;
-        set_status(match outcome {
-            Ok(report) => format!("Incoming call detected. {report}"),
-            Err(error) => format!("Incoming call detected. {error}"),
-        });
+        set_interruption("Incoming call detected; checking projector.");
+        // Keep listening while the bounded hardware action runs, including
+        // while a cold connection is being established.
+        action = Some(tokio::spawn(async move {
+            if Options::load() != Some(options) {
+                set_interruption("Skipped: call settings changed.");
+                return;
+            }
+            let outcome = remote::interrupt(options.ip, options.pause, options.mute).await;
+            set_interruption(match outcome {
+                Ok(report) => report,
+                Err(error) => format!("Interruption failed: {error}"),
+            });
+        }));
     }
+    // A started command may already be on the wire. Let that bounded action
+    // finish before restarting the monitor with changed settings.
+    if let Some(task) = action { let _ = task.await; }
     Ok(())
 }
 
 pub fn start() {
-    let _ = std::thread::Builder::new().name("nebula-call-events".into()).spawn(|| {
-        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return; };
+    set_monitor("Call monitor starting.");
+    if std::thread::Builder::new().name("nebula-call-events".into()).spawn(|| {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+            set_monitor("Call monitor runtime could not start.");
+            return;
+        };
         runtime.block_on(async {
             loop {
                 if let Some(options) = Options::load() {
                     if let Err(error) = run(options).await {
-                        set_status(format!("Call integration unavailable: {error}"));
+                        set_monitor(format!("Call integration unavailable: {error}"));
                         eprintln!("Nebula call integration unavailable: {error}");
                     }
                 } else {
-                    set_status("Call interruption disabled or settings incomplete.");
+                    set_monitor("Call interruption disabled or settings incomplete.");
                 }
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
         });
-    });
+    }).is_err() { set_monitor("Call monitor thread could not start."); }
 }
 
 #[cfg(test)]
@@ -134,5 +303,35 @@ mod tests {
         assert!(!incoming("KDE Connect", "📵 Missed call from Example"));
         assert!(!incoming("Other", "📞 Incoming call from Example"));
         assert!(!incoming("KDE Connect", "SMS from Example"));
+    }
+    #[test]
+    fn verified_short_lived_sender_survives_disconnect_but_not_service_restart() {
+        let mut senders = VerifiedSenders::default();
+        senders.set_service(Some(ServiceIdentity { owner: ":1.1".into(), pid: 123 }));
+        senders.remember(":1.2", Some(123));
+        senders.remember(":1.3", Some(456));
+        senders.remember(":1.4", None);
+        assert!(senders.verified(":1.1"));
+        assert!(senders.verified(":1.2"));
+        assert!(!senders.verified(":1.3"));
+        assert!(!senders.verified(":1.4"));
+        // Even a recycled PID must not preserve old verification.
+        senders.set_service(Some(ServiceIdentity { owner: ":1.5".into(), pid: 123 }));
+        assert!(!senders.verified(":1.2"));
+    }
+    #[test]
+    fn diagnostics_distinguish_candidate_verified_and_action_outcome() {
+        let mut state = Diagnostics::new();
+        assert!(state.detection_report().contains("No incoming call detected"));
+        state.candidate();
+        state.reject("Sender unavailable.");
+        assert_eq!((state.incoming, state.detected, state.rejected), (1, 0, 1));
+        state.candidate();
+        state.verified();
+        state.last_interruption = "Mute skipped.".into();
+        state.monitor = "Reconnecting.".into();
+        assert_eq!((state.incoming, state.detected, state.rejected), (2, 1, 1));
+        assert!(state.detection_report().contains("Verified incoming calls: 1"));
+        assert_eq!(state.last_interruption, "Mute skipped.");
     }
 }
