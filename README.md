@@ -15,6 +15,7 @@ No cloud account, ADB, separate daemon, root privileges or third-party system bi
 | Feature | What it does |
 | --- | --- |
 | Power | Selects standby or an appropriate wake method based on the reported power state |
+| Sleep timer | Puts the registered projector in standby after a selected delay |
 | Remote control | Directional pad, Back, Home, Input, volume, mute, program and media controls |
 | Discovery | Finds local Android TV Remote v2 services via mDNS |
 | Registration | Pairs with a six-digit hexadecimal PIN and saves a private local identity |
@@ -109,8 +110,15 @@ Network registration and Bluetooth device selection require explicit confirmatio
 | PROG +/− | Channel up/down |
 | Media | Previous, play/pause and next |
 | Settings / Status | Configuration and projector status |
+| Timer | Set, replace or cancel the sleep timer |
 
 Input and program keys use standard Android keycodes; the projector or foreground app may ignore them. Vendor-specific autofocus, keystone, brightness, direct HDMI selection, application shortcuts and text entry are not implemented.
+
+### Sleep timer
+
+Open **Timer** below the remote and select 15, 30, 45, 60, 90 or 120 minutes. An active timer is marked by **Timer •**; reopen the menu to see the remaining time or cancel it. Choosing a new duration replaces the previous timer.
+
+The timer runs with the popup closed but requires the applet to remain running and the computer to be awake. It is not persisted across applet restarts. Manual Power, changing the saved network address, re-registering or forgetting the identity cancels the timer. If another remote operation is active at expiry, standby waits until that operation finishes. Standby uses only the original PIN-bound network target; it never wakes a projector that is already in standby or whose power state is unknown. The result appears in **Settings → Diag**.
 
 ### Power behavior
 

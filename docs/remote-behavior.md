@@ -40,6 +40,10 @@ Power uses the saved PIN-bound remote's reported power state. Re-register legacy
 
 A failed send, disconnected verification or unknown state never authorizes another toggle. Standby is confirmed only by the remote's explicit power report.
 
+### Sleep timer
+
+Selecting a duration explicitly authorizes one future standby operation for the saved PIN-bound network target. The in-memory countdown continues with the popup closed; it does not survive process restart and does not count system suspend time. Replacement and cancellation invalidate pending ticks. Manual Power, a changed saved network address, registration or forgetting the identity cancels the timer. At expiry wait for existing remote work to finish, close the interactive session, then use a fresh connection with the original certificate digest. The same digest is required for the existing guarded standby retry. Standby or unknown power never selects any wake path. Results are retained in Diag.
+
 ### Network wake
 
 When a pinned interactive connection reports standby, send Android BACK (4) through the same transmit_key path as the ordinary Back button, without closing or reconnecting first. When no suitable session exists, prepare the normal interactive connection. Any definitely-unsent retry must recheck pinned standby; no ambiguous or flushed BACK is replayed.

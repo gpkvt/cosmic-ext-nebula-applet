@@ -396,9 +396,31 @@ fn require_pinned_identity(ip: Ipv4Addr) -> Result<(), String> {
     pin.map(|_| ()).ok_or_else(|| "Register the network remote again for PIN-bound power verification.".into())
 }
 
+fn pin_digest(pin: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(pin).into()
+}
+
+pub fn standby_pin(ip: Ipv4Addr) -> Result<[u8; 32], String> {
+    let (_, pin) = load_identity(ip)?;
+    pin.as_deref().map(pin_digest).ok_or_else(|| "Register the network remote again for PIN-bound power verification.".into())
+}
+
+fn check_standby_pin(pin: &[u8], expected: Option<[u8; 32]>) -> Result<(), String> {
+    if expected.is_some_and(|expected| expected != pin_digest(pin)) {
+        return Err("Saved projector identity changed; no power key sent.".into());
+    }
+    Ok(())
+}
+
 async fn connect_power(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
+    connect_power_for(ip, None).await
+}
+
+async fn connect_power_for(ip: Ipv4Addr, expected: Option<[u8; 32]>) -> Result<AndroidTvRemote, String> {
     let (identity, pin) = load_identity_async(ip).await?;
     let pin = pin.ok_or("Register the remote again to enable pinned power verification.")?;
+    check_standby_pin(&pin, expected)?;
     let remote = connect_identity(ip, &identity, Some(&pin)).await
         .map_err(|error| format!("Power verification unavailable: {error}"))?;
     if !remote.is_connected() { return Err("Remote disconnected; power unknown.".into()); }
@@ -411,7 +433,7 @@ fn retry_standby(attempt: usize, sent: bool, fresh_power: Option<bool>) -> bool 
     attempt < MAX_STANDBY_ATTEMPTS && sent && fresh_power == Some(true)
 }
 
-async fn standby_on(ip: Ipv4Addr, mut remote: AndroidTvRemote) -> KeyResult {
+async fn standby_on(ip: Ipv4Addr, mut remote: AndroidTvRemote, expected: Option<[u8; 32]>) -> KeyResult {
     for attempt in 1..=MAX_STANDBY_ATTEMPTS {
         if !remote.is_connected() {
             close(remote).await;
@@ -443,7 +465,7 @@ async fn standby_on(ip: Ipv4Addr, mut remote: AndroidTvRemote) -> KeyResult {
         // A missing event or disconnect is not proof of standby or failure.
         // Reconnect, and only retry a successfully transmitted key when the
         // new handshake positively reports that the projector is still on.
-        remote = match connect_power(ip).await {
+        remote = match connect_power_for(ip, expected).await {
             Ok(remote) => remote,
             Err(error) => return Err(format!("Standby not confirmed; power unknown, not retried: {error}")),
         };
@@ -462,6 +484,13 @@ async fn standby_on(ip: Ipv4Addr, mut remote: AndroidTvRemote) -> KeyResult {
         }
     }
     unreachable!("bounded standby loop returns on the final attempt")
+}
+
+/// Explicitly armed timer: verify the same PIN-bound target and reuse only
+/// the standby path. Already asleep or unknown never authorizes a wake.
+pub async fn timed_standby(ip: Ipv4Addr, pin: [u8; 32]) -> Result<String, String> {
+    let remote = connect_power_for(ip, Some(pin)).await?;
+    standby_on(ip, remote, Some(pin)).await
 }
 
 /// Explicit UI power action: standby only on verified power-on; otherwise
@@ -502,7 +531,7 @@ async fn toggle_power_with_session(config: crate::config::Config, session: &mut 
             // Standby still requires a fresh pinned power-on report.
             match connect_power(ip).await {
                 Ok(remote) if remote.is_connected() && remote.powered_on() =>
-                    return (false, standby_on(ip, remote).await),
+                    return (false, standby_on(ip, remote, None).await),
                 Ok(remote) if remote.is_connected() =>
                     return (true, wake_network(ip, remote, "Network remote reports standby.".into()).await),
                 Ok(remote) => {
@@ -878,6 +907,14 @@ mod tests {
         assert!(error.contains(context));
         assert!(error.contains("No eligible MAC."));
         assert!(error.contains("Wake not confirmed."));
+    }
+
+    #[test]
+    fn timer_rejects_changed_projector_pin() {
+        let expected = pin_digest(b"original certificate");
+        assert!(check_standby_pin(b"original certificate", Some(expected)).is_ok());
+        assert!(check_standby_pin(b"different certificate", Some(expected)).is_err());
+        assert!(check_standby_pin(b"different certificate", None).is_ok());
     }
 
     #[test]

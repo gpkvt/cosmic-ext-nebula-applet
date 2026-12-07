@@ -89,7 +89,7 @@ fn action_button(label: &'static str, message: Message, enabled: bool) -> Elemen
     widget::button::standard(label).on_press_maybe(enabled.then_some(message)).into()
 }
 
-pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wake: bool, can_status: bool, german: bool, pending_keys: usize) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
+pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wake: bool, can_status: bool, german: bool, pending_keys: usize, timer_active: bool) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
         let tr = |en: &'static str, de: &'static str| if german { de } else { en };
         let keys_available = available && paired && pending_keys < cosmic_ext_nebula_applet::remote::KEY_QUEUE_LIMIT;
         let key = |label, key_code, width, height, accent| key_button(label, Message::Key(key_code), keys_available, width, height, accent);
@@ -140,7 +140,8 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
                 .class(rounded_surface(30.0, false)))
             .push(widget::Row::new().spacing(row_gap)
                 .push(action_button(tr("Settings", "Einstellungen"), Message::Settings, available && pending_keys == 0))
-                .push(action_button("Status", Message::Status, available && can_status && pending_keys == 0)))
+                .push(action_button("Status", Message::Status, available && can_status && pending_keys == 0))
+                .push(action_button(if timer_active { "Timer •" } else { "Timer" }, Message::TimerMenu, available && pending_keys == 0)))
     }
 
 #[cfg(test)]
