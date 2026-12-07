@@ -43,7 +43,9 @@ pub struct App {
     pending_keys: usize,
     status: String,
     last_wake: Option<String>,
-    power_feedback: Option<String>,
+    last_power: Option<String>,
+    last_key_failure: Option<String>,
+    setup_feedback: Option<String>,
     candidates: Vec<Ipv4Addr>,
     bluetooth_candidates: Vec<bluetooth::Candidate>,
     pairing: Option<Pairing>,
@@ -52,7 +54,7 @@ pub struct App {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Section { Connection, Calls, Advanced }
+pub enum Section { Connection, Calls, Advanced, Diagnostics }
 
 /// Only preview the previously saved paired device; never auto-select a new one.
 fn preview_bluetooth(candidates: &[bluetooth::Candidate], saved: Option<Mac>) -> Option<Mac> {
@@ -121,6 +123,7 @@ impl App {
         self.section = Section::Connection;
         self.busy = true;
         self.status = "Requesting the Android TV remote registration code…".into();
+        self.setup_feedback = Some(self.status.clone());
         Task::perform(remote::begin_pair(ip), |result| cosmic::Action::App(Message::PairStarted(result)))
     }
 
@@ -128,6 +131,7 @@ impl App {
         self.busy = true;
         self.candidates.clear();
         self.status = "Looking for local Android TV Remote v2 services…".into();
+        self.setup_feedback = Some(self.status.clone());
         Task::perform(discovery::discover(), |result| cosmic::Action::App(Message::Discovered(result)))
     }
 
@@ -158,7 +162,9 @@ impl App {
     }
 
     fn take_keys(&mut self) -> Option<remote::KeySession> {
-        if self.pending_keys > 0 { self.status = "Remote closed; pending key delivery cancelled or unconfirmed.".into(); }
+        if self.pending_keys > 0 {
+            self.last_key_failure = Some("Remote closed; pending key delivery cancelled or unconfirmed.".into());
+        }
         self.key_generation = self.key_generation.wrapping_add(1);
         self.pending_keys = 0;
         self.key_session.take()
@@ -197,7 +203,7 @@ impl App {
                         reply.await.unwrap_or_else(|_| Err("Remote session ended; key outcome may be unknown.".into()))
                     }, move |result| cosmic::Action::App(Message::KeyDone(generation, result))));
                 }
-                Err(error) => self.status = error,
+                Err(error) => self.last_key_failure = Some(error),
             }
         }
         Task::batch(tasks)
@@ -206,7 +212,7 @@ impl App {
     fn remote_view(&self) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
         let available = !self.busy && self.pairing.is_none();
         let paired = self.ip().is_ok_and(remote::has_identity);
-        crate::remote_ui::view(available, self.pending_keys == 0, paired, Mac::parse(&self.config.bluetooth_mac).is_ok() || !self.config.wifi_mac.is_empty() || paired, self.ip().is_ok(), self.german, self.power_feedback.clone(), self.pending_keys)
+        crate::remote_ui::view(available, self.pending_keys == 0, paired, Mac::parse(&self.config.bluetooth_mac).is_ok() || !self.config.wifi_mac.is_empty() || paired, self.ip().is_ok(), self.german, self.pending_keys)
     }
 
     fn settings_action<'a>(&self, control: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -223,11 +229,13 @@ impl App {
         let heading = widget::Row::new().spacing(6).width(Length::Fill)
             .push(tab(self.tr("Connection", "Verbindung"), Section::Connection))
             .push(tab(self.tr("Calls", "Anrufe"), Section::Calls))
-            .push(tab(self.tr("Advanced", "Erweitert"), Section::Advanced));
+            .push(tab(self.tr("Advanced", "Erweitert"), Section::Advanced))
+            .push(tab("Diag", Section::Diagnostics));
         let content = match self.section {
             Section::Connection => self.connection_view(available),
             Section::Calls => self.calls_view(available),
             Section::Advanced => self.advanced_view(available),
+            Section::Diagnostics => self.diagnostics_view(available),
         };
         widget::Column::new().spacing(12).width(Length::Fill).height(Length::Fill)
             .push(inset(widget::Row::new().spacing(8).align_y(cosmic::iced::Alignment::Center)
@@ -245,6 +253,7 @@ impl App {
         let paired = saved.is_some_and(remote::has_identity);
         let mut column = widget::Column::new().spacing(12).width(Length::Fill);
         column = column
+            .push_maybe(self.setup_feedback.as_ref().map(|message| widget::text::caption(message.as_str())))
             .push(widget::text::heading(self.tr("1. Network connection", "1. Netzwerkverbindung")))
             .push(widget::text::caption(self.tr("Projector IPv4 address", "IPv4-Adresse des Projektors")))
             .push(widget::text_input("192.168.1.20", &self.draft.ip).width(Length::Fill).on_input(Message::Ip))
@@ -299,12 +308,7 @@ impl App {
                 .add(widget::settings::item::builder(self.tr("Mute sound", "Ton stummschalten"))
                     .toggler_maybe(self.draft.call_mute, enabled.then_some(|_| Message::ToggleCallMute))))
             .push(widget::text::caption(self.tr("Uses local KDE Connect ringing notifications. No automatic wake or resume. Mute requires a known unmuted state. Trusted LAN only.", "Nutzt lokale KDE-Connect-Anrufbenachrichtigungen. Kein automatisches Aufwecken oder Fortsetzen. Stummschaltung nur bei bekanntem Tonstatus. Nur vertrauenswürdiges LAN.")))
-            .push_maybe(self.draft.call_enabled.then(|| {
-                let status = cosmic_ext_nebula_applet::calls::status();
-                widget::text::caption(if status.is_empty() {
-                    self.tr("Call monitor starting…", "Anrufüberwachung startet…").to_string()
-                } else { status })
-            }))
+            .push(widget::text::caption(self.tr("View the call monitor and test results in Diag.", "Anrufüberwachung und Testergebnisse unter Diag.")))
             .push(self.settings_action(self.button(self.tr("Test pause and mute", "Pause und Stumm testen"), Message::InterruptNow, available && self.ip().is_ok_and(remote::has_identity))))
     }
 
@@ -315,22 +319,43 @@ impl App {
             .push(widget::text_input("Automatic / optional", &self.draft.wifi_mac).width(Length::Fill).on_input(Message::WifiMac))
             .push(widget::text::caption(self.tr("IPv4 broadcast destination", "IPv4-Broadcast-Adresse")))
             .push(widget::text_input("255.255.255.255", &self.draft.broadcast).width(Length::Fill).on_input(Message::Broadcast))
-            .push_maybe(self.last_wake.as_ref().map(|report| widget::Column::new().spacing(4)
-                .push(widget::text::caption(self.tr("Last wake attempt", "Letzter Aufweckversuch")))
-                .push(widget::text::body(report.as_str()))))
             .push(widget::divider::horizontal::default())
-            .push(widget::text::heading(self.tr("Bluetooth diagnostics", "Bluetooth-Diagnose")))
+            .push(widget::text::heading("Bluetooth"))
             .push(widget::text::caption(self.tr("Manual Bluetooth address", "Manuelle Bluetooth-Adresse")))
             .push(widget::text_input("AA:BB:CC:DD:EE:FF", &self.draft.bluetooth_mac).width(Length::Fill).on_input(Message::BluetoothMac))
             .push(widget::text::caption(self.tr("Bluetooth pairing does not establish a proprietary remote-control protocol.", "Bluetooth-Kopplung stellt kein proprietäres Fernbedienungsprotokoll her.")))
-            .push(self.settings_action(self.button(self.tr("Connect & inspect Nebula BLE", "Nebula-BLE verbinden & prüfen"), Message::ProbeBluetooth, available && Mac::parse(&self.config.bluetooth_mac).is_ok())))
-            .push(widget::text::caption(self.tr("Experimental: connect to the saved paired device and resolve GATT services. May activate audio profiles; leaves the device connected. No power command is sent.", "Experimentell: Gespeichertes gekoppeltes Gerät verbinden und GATT-Dienste ermitteln. Audioprofile können aktiviert werden; Verbindung bleibt bestehen. Kein Einschaltbefehl.")))
             .push(widget::text::caption(self.tr("Power checks the registered network remote first. If unavailable, wake may use the saved paired Bluetooth device, then recheck the network or try WoWLAN if Bluetooth fails. Bluetooth may activate audio profiles.", "Ein / Aus prüft zuerst die registrierte Netzwerkfernbedienung. Falls nicht verfügbar, kann Aufwecken Bluetooth nutzen, das Netzwerk erneut prüfen oder bei Bluetooth-Fehler WoWLAN versuchen. Audioprofile können aktiviert werden.")))
             .push(widget::divider::horizontal::default())
             .push(widget::text::heading(self.tr("Network pairing", "Netzwerkkopplung")))
             .push(self.settings_action(self.button(self.tr("Re-register remote", "Fernbedienung neu registrieren"), Message::Pair, available && self.ip().is_ok())))
             .push(self.settings_action(self.button(self.tr("Forget local key", "Schlüssel löschen"), Message::Forget, available && self.ip().is_ok_and(remote::has_identity))))
             .push(widget::text::caption(self.tr("Use only on a trusted LAN. Re-register legacy pairings for certificate pinning.", "Nur im vertrauenswürdigen LAN nutzen. Ältere Kopplungen für Zertifikatsprüfung erneuern.")))
+    }
+
+    fn diagnostics_view(&self, available: bool) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
+        let call_status = cosmic_ext_nebula_applet::calls::status();
+        let empty = self.tr("No report yet.", "Noch kein Bericht.");
+        widget::Column::new().spacing(12).width(Length::Fill)
+            .push(widget::text::heading(self.tr("Diagnostics", "Diagnose")))
+            .push(self.settings_action(self.button(self.tr("Refresh projector status", "Projektorstatus aktualisieren"), Message::Status, available && self.ip().is_ok())))
+            .push(widget::text::caption(self.tr("Latest operation", "Letzter Vorgang")))
+            .push(widget::text::body(if self.status.is_empty() { empty } else { self.status.as_str() }))
+            .push(widget::divider::horizontal::default())
+            .push(widget::text::caption(self.tr("Last power action", "Letzter Ein-/Aus-Vorgang")))
+            .push(widget::text::body(self.last_power.as_deref().unwrap_or(empty)))
+            .push_maybe(self.last_wake.as_ref().filter(|report| Some(report.as_str()) != self.last_power.as_deref())
+                .map(|report| widget::Column::new().spacing(4)
+                    .push(widget::text::caption(self.tr("Last wake attempt", "Letzter Aufweckversuch")))
+                    .push(widget::text::body(report.as_str()))))
+            .push(widget::text::caption(self.tr("Last key delivery failure", "Letzter Tastenübertragungsfehler")))
+            .push(widget::text::body(self.last_key_failure.as_deref().unwrap_or(empty)))
+            .push(widget::divider::horizontal::default())
+            .push(widget::text::heading(self.tr("Call monitor", "Anrufüberwachung")))
+            .push(widget::text::body(if call_status.is_empty() { empty.to_owned() } else { call_status }))
+            .push(widget::divider::horizontal::default())
+            .push(widget::text::heading(self.tr("Bluetooth diagnostics", "Bluetooth-Diagnose")))
+            .push(self.settings_action(self.button(self.tr("Connect & inspect Nebula BLE", "Nebula-BLE verbinden & prüfen"), Message::ProbeBluetooth, available && Mac::parse(&self.config.bluetooth_mac).is_ok())))
+            .push(widget::text::caption(self.tr("Experimental: connect to the saved paired device and resolve GATT services. May activate audio profiles; leaves the device connected. No power command is sent.", "Experimentell: Gespeichertes gekoppeltes Gerät verbinden und GATT-Dienste ermitteln. Audioprofile können aktiviert werden; Verbindung bleibt bestehen. Kein Einschaltbefehl.")))
     }
 
 }
@@ -351,7 +376,7 @@ impl cosmic::Application for App {
         };
         let status = String::new();
         let settings = !local_ip(&config.ip).is_ok_and(remote::has_identity) && config.wifi_mac.is_empty() && Mac::parse(&config.bluetooth_mac).is_err();
-        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, section: Section::Connection, bluetooth_preview: None, busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, power_feedback: None, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
+        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, section: Section::Connection, bluetooth_preview: None, busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, last_power: None, last_key_failure: None, setup_feedback: None, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -373,7 +398,7 @@ impl cosmic::Application for App {
                 layout = layout.push(widget::container(widget::scrollable(inset(widget::text::body(error.as_str())))
                     .width(Length::Fill).height(Length::Shrink)).max_height(70.0));
             }
-            if !self.status.is_empty() {
+            if self.pairing.is_some() && !self.status.is_empty() {
                 layout = layout.push(widget::container(widget::scrollable(inset(widget::text::body(self.status.as_str())))
                     .width(Length::Fill).height(Length::Shrink)).max_height(100.0))
                     .push(inset(widget::divider::horizontal::default()));
@@ -413,7 +438,7 @@ impl cosmic::Application for App {
             Message::KeyDone(generation, result) => {
                 if generation == self.key_generation {
                     self.pending_keys = self.pending_keys.saturating_sub(1);
-                    if let Err(error) = result { self.status = error; }
+                    if let Err(error) = result { self.last_key_failure = Some(error); }
                 }
             }
             Message::KeySessionEnded(generation) => {
@@ -425,8 +450,7 @@ impl cosmic::Application for App {
                 self.busy = false;
                 let report = result.unwrap_or_else(|error| error);
                 if wake { self.last_wake = Some(report.clone()); }
-                self.power_feedback = Some(report.clone());
-                self.status = report;
+                self.last_power = Some(report);
             }
             Message::Done(result) => {
                 self.busy = false;
@@ -441,6 +465,7 @@ impl cosmic::Application for App {
                     }
                     Err(error) => self.status = error,
                 }
+                self.setup_feedback = Some(self.status.clone());
             }
             Message::BluetoothDiscovered(result) => {
                 self.busy = false;
@@ -452,6 +477,7 @@ impl cosmic::Application for App {
                     }
                     Err(error) => self.status = error,
                 }
+                self.setup_feedback = Some(self.status.clone());
             }
             Message::PairStarted(result) => {
                 self.busy = false;
@@ -463,12 +489,13 @@ impl cosmic::Application for App {
                     Ok(_) => self.status = "Pairing cancelled.".into(),
                     Err(error) => self.status = error,
                 }
+                self.setup_feedback = Some(self.status.clone());
             }
             Message::PairFinished(result) => {
                 self.busy = false;
                 match result {
-                    Ok(message) => { self.status = message; self.settings = false; return self.prepare_remote(); }
-                    Err(error) => { self.status = error; self.settings = true; self.section = Section::Connection; }
+                    Ok(message) => { self.status = message; self.setup_feedback = None; self.settings = false; return self.prepare_remote(); }
+                    Err(error) => { self.status = error; self.setup_feedback = Some(self.status.clone()); self.settings = true; self.section = Section::Connection; }
                 }
             }
             _ if self.busy => {}
@@ -480,10 +507,11 @@ impl cosmic::Application for App {
                     let pin = std::mem::take(&mut self.pin);
                     self.busy = true;
                     self.status = "Registering remote…".into();
+                    self.setup_feedback = Some(self.status.clone());
                     return Task::perform(pairing.finish(pin), |result| cosmic::Action::App(Message::PairFinished(result)));
                 }
             }
-            Message::CancelPair => { self.cancel_pairing(); self.status = "Pairing cancelled.".into(); }
+            Message::CancelPair => { self.cancel_pairing(); self.status = "Pairing cancelled.".into(); self.setup_feedback = Some(self.status.clone()); }
             _ if self.pairing.is_some() => {}
             Message::Settings => { self.stop_keys(); self.settings = !self.settings; self.section = Section::Connection; return self.prepare_remote(); }
             Message::Section(section) => { self.section = section; }
@@ -494,12 +522,14 @@ impl cosmic::Application for App {
             Message::SelectBluetooth(mac) => {
                 self.bluetooth_preview = Some(mac);
                 self.status = "Paired device selected; saved target unchanged until confirmed.".into();
+                self.setup_feedback = Some(self.status.clone());
             }
             Message::DiscoverBluetooth => {
                 self.busy = true;
                 self.bluetooth_candidates.clear();
                 self.bluetooth_preview = None;
                 self.status = "Reading existing paired Bluetooth devices…".into();
+                self.setup_feedback = Some(self.status.clone());
                 return Task::perform(bluetooth::paired_devices(), |result| cosmic::Action::App(Message::BluetoothDiscovered(result)));
             }
             Message::Select(ip) => {
@@ -510,26 +540,40 @@ impl cosmic::Application for App {
             Message::ToggleCallMute => { self.draft.call_mute = !self.draft.call_mute; self.persist_settings(false); }
             Message::ToggleCallPause => { self.draft.call_pause = !self.draft.call_pause; self.persist_settings(false); }
             Message::InterruptNow => {
+                self.section = Section::Diagnostics;
                 let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
                 return self.operation(remote::interrupt(ip, self.config.call_pause, self.config.call_mute));
             }
             Message::Discover => return self.discover_network(),
             Message::Power => {
                 if self.pending_keys != 0 || self.settings || self.popup.is_none() { return Task::none(); }
-                let keys = self.take_keys();
-                self.busy = true;
-                self.power_feedback = Some(self.tr("Checking power…", "Prüfe Gerätestatus…").into());
                 let config = self.config.clone();
-                return Task::perform(async move {
-                    if let Some(keys) = keys { keys.shutdown().await; }
-                    remote::toggle_power(config).await
-                }, |result| cosmic::Action::App(Message::PowerDone(result)));
+                if let Ok(ip) = self.ip() {
+                    if remote::has_identity(ip) {
+                        let worker = self.start_keys(ip);
+                        let result = self.key_session.as_ref().expect("started key session").enqueue_power(config);
+                        match result {
+                            Ok(reply) => {
+                                self.busy = true;
+                                return Task::batch([worker, Task::perform(async move {
+                                    reply.await.unwrap_or_else(|_| (false, Err("Power action cancelled or unconfirmed.".into())))
+                                }, |result| cosmic::Action::App(Message::PowerDone(result)))]);
+                            }
+                            Err(error) => {
+                                self.last_power = Some(error);
+                                return worker;
+                            }
+                        }
+                    }
+                }
+                self.busy = true;
+                return Task::perform(remote::toggle_power(config), |result| cosmic::Action::App(Message::PowerDone(result)));
             }
             Message::Status => {
                 if self.pending_keys != 0 { return Task::none(); }
                 let keys = self.take_keys();
                 self.settings = true;
-                self.section = Section::Advanced;
+                self.section = Section::Diagnostics;
                 let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
                 return self.operation(async move {
                     if let Some(keys) = keys { keys.shutdown().await; }
@@ -556,6 +600,7 @@ impl cosmic::Application for App {
                 self.draft.bluetooth_mac = mac.to_string();
                 if self.persist_settings(true) {
                     self.status = "Existing Bluetooth target saved; system pairing unchanged.".into();
+                    self.setup_feedback = Some(self.status.clone());
                 } else {
                     self.draft.bluetooth_mac = self.config.bluetooth_mac.clone();
                 }
