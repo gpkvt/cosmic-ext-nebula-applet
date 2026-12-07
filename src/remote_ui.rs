@@ -89,7 +89,7 @@ fn action_button(label: &'static str, message: Message, enabled: bool) -> Elemen
     widget::button::standard(label).on_press_maybe(enabled.then_some(message)).into()
 }
 
-pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wake: bool, can_status: bool, german: bool, power_feedback: Option<String>, pending_keys: usize) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
+pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wake: bool, can_status: bool, german: bool, pending_keys: usize) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
         let tr = |en: &'static str, de: &'static str| if german { de } else { en };
         let keys_available = available && paired && pending_keys < cosmic_ext_nebula_applet::remote::KEY_QUEUE_LIMIT;
         let key = |label, key_code, width, height, accent| key_button(label, Message::Key(key_code), keys_available, width, height, accent);
@@ -141,10 +141,6 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
             .push(widget::Row::new().spacing(row_gap)
                 .push(action_button(tr("Settings", "Einstellungen"), Message::Settings, available && pending_keys == 0))
                 .push(action_button("Status", Message::Status, available && can_status && pending_keys == 0)))
-            // Feedback belongs below the controls and must not reserve space when absent.
-            .push_maybe(power_feedback.filter(|report| !report.trim().is_empty()).map(|report|
-                widget::container(widget::scrollable(widget::text::caption(report))
-                    .height(Length::Fill)).height(Length::Fixed(44.0)).width(Length::Fill)))
     }
 
 #[cfg(test)]
