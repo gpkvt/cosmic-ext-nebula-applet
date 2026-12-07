@@ -569,6 +569,27 @@ async fn wait_for_mute_state(
 /// Explicit, generic media pause; mute only when current volume is known to be
 /// unmuted. Do not send power, play or toggle-playback keys.
 pub async fn interrupt(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<String, String> {
+    interrupt_tracked(ip, pause, mute).await.map(|(_, report)| report)
+}
+
+// Keep only the certificate digest and actions attributable to this interruption.
+// Remote v2 has no playback status; pause_sent is transmission, not execution.
+#[derive(Default)]
+pub(crate) struct CallChanges {
+    pin_digest: Option<[u8; 32]>,
+    pause_sent: bool,
+    muted: bool,
+}
+
+fn call_pin_digest(ip: Ipv4Addr) -> Result<[u8; 32], String> {
+    use sha2::{Digest, Sha256};
+    let (_, pin) = load_identity(ip)?;
+    let pin = pin.ok_or("Re-register the projector for authenticated call restoration.")?;
+    Ok(Sha256::digest(pin).into())
+}
+
+pub(crate) async fn interrupt_tracked(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<(CallChanges, String), String> {
+    let mut changes = CallChanges { pin_digest: call_pin_digest(ip).ok(), ..CallChanges::default() };
     // Use the same settled connection as the interactive remote; a cold
     // session can otherwise dismiss its first key even after the handshake.
     let remote = connect_interactive(ip).await?;
@@ -577,13 +598,16 @@ pub async fn interrupt(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<String, 
     }
     if !remote.powered_on() {
         close(remote).await;
-        return Ok("Projector reports standby; no commands sent.".into());
+        return Ok((changes, "Projector reports standby; no commands sent.".into()));
     }
     let mut report = Vec::new();
     if pause {
         if remote.is_connected() && remote.powered_on() {
             match timeout(Duration::from_secs(6), remote.press_key(Key::Pause.code())).await {
-                Ok(Ok(())) => report.push("Pause key sent; playback outcome unknown.".to_owned()),
+                Ok(Ok(())) => {
+                    changes.pause_sent = true;
+                    report.push("Pause key sent; playback outcome unknown.".to_owned());
+                }
                 Ok(Err(error)) => report.push(format!("Pause failed: {error}; not retried.")),
                 Err(_) => report.push("Pause timed out; outcome unknown, not retried.".into()),
             }
@@ -615,6 +639,7 @@ pub async fn interrupt(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<String, 
                                 }
                             }
                         }).await.unwrap_or(false);
+                        changes.muted = confirmed;
                         report.push(if confirmed {
                             "Mute key sent; projector reports muted.".into()
                         } else {
@@ -627,6 +652,72 @@ pub async fn interrupt(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<String, 
                 Some(true) => report.push("Already muted; no mute key sent.".into()),
                 None => report.push("Mute skipped: mute state unavailable or projector disconnected.".into()),
             }
+        }
+    }
+    close(remote).await;
+    Ok((changes, report.join(" ")))
+}
+
+pub(crate) async fn restore_call(ip: Ipv4Addr, changes: CallChanges) -> KeyResult {
+    if !changes.pause_sent && !changes.muted {
+        return Ok("No confirmed mute or transmitted pause to restore.".into());
+    }
+    // Require the same PIN-bound device. Never restore on an unpinned,
+    // forgotten or changed identity, or if the projector is now in standby.
+    use sha2::{Digest, Sha256};
+    let (identity, pin) = load_identity(ip)?;
+    let pin = pin.ok_or("Call restoration skipped: projector is not certificate-pinned.")?;
+    let digest: [u8; 32] = Sha256::digest(&pin).into();
+    if changes.pin_digest != Some(digest) {
+        return Err("Call restoration skipped: projector identity changed or was unpinned.".into());
+    }
+    let remote = timeout(NETWORK_TIMEOUT, AndroidTvRemote::connect_address_with_pin(
+        SocketAddr::new(IpAddr::V4(ip), 6466), &identity, AndroidTvRemoteClientInfo::default(), Some(&pin)))
+        .await.map_err(|_| "Call restoration connection timed out.")?
+        .map_err(|error| format!("Call restoration connection failed: {error}"))?;
+    let remote = settle_interactive(remote).await?;
+    if !remote.is_connected() || !remote.powered_on() {
+        close(remote).await;
+        return Ok("Restoration skipped: projector not confirmed awake.".into());
+    }
+    let mut report: Vec<String> = Vec::new();
+    if changes.muted {
+        let mut events = remote.subscribe();
+        let _ = wait_for_mute_state(&mut events, || remote.volume().map(|volume| volume.muted)).await;
+        match remote.volume().map(|volume| volume.muted).filter(|_| remote.is_connected() && remote.powered_on()) {
+            Some(true) => match timeout(Duration::from_secs(6), remote.press_key(Key::Mute.code())).await {
+                Ok(Ok(())) => {
+                    let confirmed = timeout(Duration::from_secs(3), async {
+                        loop {
+                            if !remote.is_connected() || !remote.powered_on() { break false; }
+                            if remote.volume().is_some_and(|volume| !volume.muted) { break true; }
+                            match events.recv().await {
+                                Ok(AndroidTvRemoteEvent::Disconnected { .. } | AndroidTvRemoteEvent::PowerChanged { powered_on: false })
+                                | Err(tokio::sync::broadcast::error::RecvError::Closed) => break false,
+                                _ => {}
+                            }
+                        }
+                    }).await.unwrap_or(false);
+                    report.push(if confirmed { "Projector reports unmuted.".into() } else { "Unmute sent; outcome unconfirmed.".into() });
+                }
+                Ok(Err(error)) => report.push(format!("Unmute failed: {error}; not retried.")),
+                Err(_) => report.push("Unmute timed out; not retried.".into()),
+            },
+            Some(false) => report.push("Already unmuted; no key sent.".into()),
+            None => report.push("Unmute skipped: sound or power state unknown.".into()),
+        }
+    }
+    if changes.pause_sent {
+        if remote.is_connected() && remote.powered_on() {
+            // Explicit MEDIA_PLAY, never a toggle. Actual prior playback state
+            // and execution are not exposed by Android TV Remote v2.
+            match timeout(Duration::from_secs(6), remote.press_key(AndroidTvKeyCode::from_raw(126))).await {
+                Ok(Ok(())) => report.push("Play key sent after pause; playback outcome unknown.".into()),
+                Ok(Err(error)) => report.push(format!("Resume failed: {error}; not retried.")),
+                Err(_) => report.push("Resume timed out; not retried.".into()),
+            }
+        } else {
+            report.push("Resume skipped: projector not confirmed awake.".into());
         }
     }
     close(remote).await;
