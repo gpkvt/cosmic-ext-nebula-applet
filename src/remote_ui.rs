@@ -50,10 +50,6 @@ fn rocker(label: &'static str, up: Key, down: Key, enabled: bool, gap: u16) -> E
             .push(rocker_key(false, down, enabled))).into()
 }
 
-fn media_width(row_gap: u16) -> f32 {
-    (3.0 * COLUMN_WIDTH - f32::from(row_gap)) / 4.0
-}
-
 fn shaped_key(content: Element<'static, Message>, message: Message, enabled: bool,
     width: f32, height: f32, accent: bool, radii: [f32; 4]) -> Element<'static, Message> {
     use cosmic::widget::button::{ButtonClass, Catalog, Style};
@@ -93,7 +89,7 @@ fn action_button(label: &'static str, message: Message, enabled: bool) -> Elemen
     widget::button::standard(label).on_press_maybe(enabled.then_some(message)).into()
 }
 
-pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wake: bool, can_status: bool, german: bool, power_feedback: Option<String>, key_feedback: Option<String>, pending_keys: usize, sent_keys: usize, failed_keys: usize) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
+pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wake: bool, can_status: bool, german: bool, power_feedback: Option<String>, pending_keys: usize) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
         let tr = |en: &'static str, de: &'static str| if german { de } else { en };
         let keys_available = available && paired && pending_keys < cosmic_ext_nebula_applet::remote::KEY_QUEUE_LIMIT;
         let key = |label, key_code, width, height, accent| key_button(label, Message::Key(key_code), keys_available, width, height, accent);
@@ -116,11 +112,8 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
             .push(widget::text::title3("NEBULA"))
             .push(widget::text::caption(if paired { tr("Remote registered locally", "Fernbedienung lokal registriert") } else { tr("Setup required", "Einrichtung erforderlich") }))
             .push(key_button(tr("⏻  Power", "⏻  Ein / Aus"), Message::Power, available && power_available && (paired || can_wake), 256.0, 44.0, true))
-            .push(widget::container(widget::scrollable(widget::Column::new().spacing(2)
-                .push(widget::text::caption(format!("{}: {sent_keys} · {}: {pending_keys} · {}: {failed_keys}", tr("Sent", "Gesendet"), tr("Pending", "Ausstehend"), tr("Failed", "Fehler"))))
-                .push_maybe(key_feedback.map(|report| widget::text::caption(report)))
-                .push_maybe(power_feedback.map(|report| widget::text::caption(report))))
-                .height(Length::Fill)).height(Length::Fixed(52.0)).width(Length::Fill))
+            .push(widget::container(widget::scrollable(widget::text::caption(power_feedback.unwrap_or_default()))
+                .height(Length::Fill)).height(Length::Fixed(44.0)).width(Length::Fill))
             .push(widget::container(pad)
                 .width(Length::Fixed(PAD_DIAMETER)).height(Length::Fixed(PAD_DIAMETER))
                 .center_x(Length::Fixed(PAD_DIAMETER)).center_y(Length::Fixed(PAD_DIAMETER))
@@ -128,8 +121,8 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
             .push(widget::Row::new().spacing(row_gap)
                 .push(key(tr("↩ Back", "↩ Zurück"), Key::Back, COLUMN_WIDTH, 44.0, false))
                 .push(key(tr("⌂ Home", "⌂ Start"), Key::Home, COLUMN_WIDTH, 44.0, false))
-                .push(widget::tooltip(key(tr("Focus", "Fokus"), Key::Focus, COLUMN_WIDTH, 44.0, false),
-                    widget::text(tr("Focus key (projector support unverified)", "Fokustaste (Projektorunterstützung ungeprüft)")),
+                .push(widget::tooltip(key(tr("Input", "Quelle"), Key::Input, COLUMN_WIDTH, 44.0, false),
+                    widget::text(tr("Input selection", "Eingangsquelle")),
                     widget::tooltip::Position::Top)))
             .push(widget::Row::new().spacing(row_gap)
                 .push(rocker(tr("VOL", "LAUTST."), Key::VolumeUp, Key::VolumeDown, keys_available, key_gap))
@@ -140,12 +133,9 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
                         .push(icon_key("emblem-system-symbolic", tr("TV settings", "TV-Einstellungen"), Key::Settings, keys_available))))
                 .push(rocker(tr("PROG", "PROG"), Key::ChannelUp, Key::ChannelDown, keys_available, key_gap)))
             .push(widget::Row::new().spacing(row_gap)
-                .push(key("⏮", Key::Previous, media_width(row_gap), 42.0, false))
-                .push(key("⏯", Key::PlayPause, media_width(row_gap), 42.0, true))
-                .push(key("⏭", Key::Next, media_width(row_gap), 42.0, false))
-                .push(widget::tooltip(key(tr("Input", "Quelle"), Key::Input, media_width(row_gap), 42.0, false),
-                    widget::text(tr("Input selection (projector support unverified)", "Eingangsquelle (Projektorunterstützung ungeprüft)")),
-                    widget::tooltip::Position::Top)));
+                .push(key("⏮", Key::Previous, COLUMN_WIDTH, 42.0, false))
+                .push(key("⏯", Key::PlayPause, COLUMN_WIDTH, 42.0, true))
+                .push(key("⏭", Key::Next, COLUMN_WIDTH, 42.0, false)));
         widget::Column::new().spacing(group_gap).width(Length::Fixed(REMOTE_CARD_WIDTH)).align_x(cosmic::iced::Alignment::Center)
             .push(widget::container(body.padding(group_gap))
                 .center_x(Length::Fixed(REMOTE_CARD_WIDTH))
@@ -170,10 +160,10 @@ mod tests {
     }
     #[test]
     fn all_three_column_groups_share_the_same_width() {
-        for gap in 4..=10 {
+        for gap in 4_u16..=10 {
             let navigation = 3.0 * COLUMN_WIDTH + 2.0 * f32::from(gap);
             let rockers = 3.0 * COLUMN_WIDTH + 2.0 * f32::from(gap);
-            let media = 4.0 * media_width(gap) + 3.0 * f32::from(gap);
+            let media = 3.0 * COLUMN_WIDTH + 2.0 * f32::from(gap);
             assert_eq!(navigation, rockers);
             assert_eq!(navigation, media);
             assert!(navigation <= REMOTE_CARD_WIDTH - 32.0);

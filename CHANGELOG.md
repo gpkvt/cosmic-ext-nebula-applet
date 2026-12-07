@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Increase shared popup height to 840 logical pixels, remove the ineffective Focus button, align Back/Home/Input and the three media controls, and remove routine key delivery counters from the remote. Preserve the ordered command queue and power-operation feedback.
+
 - Align three equal-width remote columns with Back/Home/Focus; add matching volume and program rockers, icon-only mute and TV settings, and replace unused Menu and Stop with standard Android Focus and TV Input keys. Program, focus and input handling remain device/app dependent.
 
 - Prepare the registered network session when the remote opens, allow full cold handshakes, increase the bounded FIFO to 64 keys, retry only demonstrably unsent keys, and preserve independently queued presses after errors. Show sent/pending/failed counts and persistent delivery diagnostics without shifting remote controls. Add transport tests for repeated frames and connection closure before or after a key write begins.

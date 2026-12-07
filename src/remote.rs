@@ -15,7 +15,7 @@ const MAX_IDENTITY: u64 = (12 + 3 * MAX_DER) as u64;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Key {
-    Up, Down, Left, Right, Select, Back, Home, Focus, Settings,
+    Up, Down, Left, Right, Select, Back, Home, Settings,
     VolumeUp, VolumeDown, ChannelUp, ChannelDown, Mute, Pause, PlayPause, Previous, Next, Input,
 }
 impl Key {
@@ -25,7 +25,7 @@ impl Key {
             Self::Up => K::DPAD_UP, Self::Down => K::DPAD_DOWN,
             Self::Left => K::DPAD_LEFT, Self::Right => K::DPAD_RIGHT,
             Self::Select => K::DPAD_CENTER, Self::Back => K::BACK,
-            Self::Home => K::HOME, Self::Focus => K::FOCUS, Self::Settings => K::SETTINGS,
+            Self::Home => K::HOME, Self::Settings => K::SETTINGS,
             Self::VolumeUp => K::VOLUME_UP, Self::VolumeDown => K::VOLUME_DOWN,
             Self::ChannelUp => K::CHANNEL_UP, Self::ChannelDown => K::CHANNEL_DOWN,
             Self::Mute => K::VOLUME_MUTE, Self::Pause => K::from_raw(127), Self::PlayPause => K::MEDIA_PLAY_PAUSE,
@@ -752,7 +752,7 @@ mod tests {
 
     #[test]
     fn projector_and_program_keys_use_documented_android_codes() {
-        for (key, code) in [(Key::Focus, 80), (Key::ChannelUp, 166),
+        for (key, code) in [(Key::ChannelUp, 166),
             (Key::ChannelDown, 167), (Key::Input, 178)] {
             assert_eq!(key.code().raw(), code);
         }
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn ordinary_keys_are_not_power_toggles() {
         for key in [Key::Up, Key::Down, Key::Left, Key::Right, Key::Select, Key::Back,
-            Key::Home, Key::Focus, Key::Settings, Key::VolumeUp, Key::VolumeDown, Key::Mute,
+            Key::Home, Key::Settings, Key::VolumeUp, Key::VolumeDown, Key::Mute,
             Key::ChannelUp, Key::ChannelDown, Key::Pause, Key::PlayPause, Key::Previous, Key::Next, Key::Input] {
             assert_ne!(key.code(), AndroidTvKeyCode::POWER);
         }

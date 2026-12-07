@@ -7,7 +7,7 @@ use std::net::Ipv4Addr;
 const POPUP_WIDTH: f32 = 408.0;
 // Match the existing remote geometry, including theme-dependent spacing.
 // A single viewport is shared by the remote, settings and authentication.
-const POPUP_HEIGHT: f32 = 740.0;
+const POPUP_HEIGHT: f32 = 840.0;
 const POPUP_PADDING: u16 = 12;
 // libcosmic's vertical scrollbar overlays the rightmost 8 logical pixels.
 // Reserve the same gutter on both sides, even when it is hidden.
@@ -44,9 +44,6 @@ pub struct App {
     status: String,
     last_wake: Option<String>,
     power_feedback: Option<String>,
-    key_feedback: Option<String>,
-    sent_keys: usize,
-    failed_keys: usize,
     candidates: Vec<Ipv4Addr>,
     bluetooth_candidates: Vec<bluetooth::Candidate>,
     pairing: Option<Pairing>,
@@ -161,7 +158,7 @@ impl App {
     }
 
     fn take_keys(&mut self) -> Option<remote::KeySession> {
-        if self.pending_keys > 0 { self.failed_keys = self.failed_keys.saturating_add(self.pending_keys); self.key_feedback = Some("Remote closed; pending key delivery cancelled or unconfirmed.".into()); }
+        if self.pending_keys > 0 { self.status = "Remote closed; pending key delivery cancelled or unconfirmed.".into(); }
         self.key_generation = self.key_generation.wrapping_add(1);
         self.pending_keys = 0;
         self.key_session.take()
@@ -200,7 +197,7 @@ impl App {
                         reply.await.unwrap_or_else(|_| Err("Remote session ended; key outcome may be unknown.".into()))
                     }, move |result| cosmic::Action::App(Message::KeyDone(generation, result))));
                 }
-                Err(error) => { self.failed_keys = self.failed_keys.saturating_add(1); self.key_feedback = Some(error.clone()); self.status = error; },
+                Err(error) => self.status = error,
             }
         }
         Task::batch(tasks)
@@ -209,7 +206,7 @@ impl App {
     fn remote_view(&self) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
         let available = !self.busy && self.pairing.is_none();
         let paired = self.ip().is_ok_and(remote::has_identity);
-        crate::remote_ui::view(available, self.pending_keys == 0, paired, Mac::parse(&self.config.bluetooth_mac).is_ok() || !self.config.wifi_mac.is_empty() || paired, self.ip().is_ok(), self.german, self.power_feedback.clone(), self.key_feedback.clone(), self.pending_keys, self.sent_keys, self.failed_keys)
+        crate::remote_ui::view(available, self.pending_keys == 0, paired, Mac::parse(&self.config.bluetooth_mac).is_ok() || !self.config.wifi_mac.is_empty() || paired, self.ip().is_ok(), self.german, self.power_feedback.clone(), self.pending_keys)
     }
 
     fn settings_action<'a>(&self, control: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -348,7 +345,7 @@ impl cosmic::Application for App {
         };
         let status = String::new();
         let settings = !local_ip(&config.ip).is_ok_and(remote::has_identity) && config.wifi_mac.is_empty() && Mac::parse(&config.bluetooth_mac).is_err();
-        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, section: Section::Connection, bluetooth_preview: None, busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, power_feedback: None, key_feedback: None, sent_keys: 0, failed_keys: 0, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
+        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, section: Section::Connection, bluetooth_preview: None, busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, power_feedback: None, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -410,10 +407,7 @@ impl cosmic::Application for App {
             Message::KeyDone(generation, result) => {
                 if generation == self.key_generation {
                     self.pending_keys = self.pending_keys.saturating_sub(1);
-                    match result {
-                        Ok(report) => { self.sent_keys = self.sent_keys.saturating_add(1); self.status = report; }
-                        Err(error) => { self.failed_keys = self.failed_keys.saturating_add(1); self.key_feedback = Some(error.clone()); self.status = error; }
-                    }
+                    if let Err(error) = result { self.status = error; }
                 }
             }
             Message::KeySessionEnded(generation) => {
@@ -597,6 +591,7 @@ mod tests {
         assert_eq!(limits.max().width, POPUP_WIDTH);
         assert_eq!(limits.min().height, POPUP_HEIGHT);
         assert_eq!(limits.max().height, POPUP_HEIGHT);
+        assert_eq!(POPUP_HEIGHT, 840.0);
         // Keep the 8px native overlay scrollbar outside the centered card.
         let side_margin = (POPUP_WIDTH - 2.0 * f32::from(POPUP_PADDING)
             - crate::remote_ui::REMOTE_CARD_WIDTH) / 2.0;
