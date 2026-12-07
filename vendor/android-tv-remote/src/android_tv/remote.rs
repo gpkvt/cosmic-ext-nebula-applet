@@ -161,6 +161,24 @@ impl AndroidTvRemote {
         self.send_key(key_code, AndroidTvKeyAction::Press).await
     }
 
+    /// Send a short key press only if the most recently reported power
+    /// (and optional mute) state still matches when the transport writes.
+    /// This does not guarantee that the physical device has not changed
+    /// state without reporting it.
+    pub async fn press_key_guarded(
+        &self, key_code: AndroidTvKeyCode, expected_power: bool, expected_mute: Option<bool>,
+    ) -> Result<(), AndroidTvError> {
+        self.require_feature(AndroidTvRemoteFeatures::KEY, "key injection")?;
+        self.session.send_guarded_key(key_code, AndroidTvKeyAction::Press,
+            Some(expected_power), expected_mute).await
+    }
+
+    /// Inject Android POWER only while the last reported state remains on.
+    pub async fn press_power_if_on(&self) -> Result<(), AndroidTvError> {
+        self.require_feature(AndroidTvRemoteFeatures::POWER, "power")?;
+        self.press_key_guarded(AndroidTvKeyCode::POWER, true, None).await
+    }
+
     /// Inject Android's sleep key, with frame-delivery rather than semantic
     /// success semantics.
     pub async fn press_sleep_key(&self) -> Result<(), AndroidTvError> {
