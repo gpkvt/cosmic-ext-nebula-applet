@@ -383,8 +383,12 @@ async fn run_keys(ip: Ipv4Addr, mut queue: mpsc::Receiver<QueuedCommand>, mut ca
 
 /// A fresh PIN-bound handshake is the only evidence used to select a power
 /// action or authorize a second POWER press.
-async fn connect_power(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
+fn require_pinned_identity(ip: Ipv4Addr) -> Result<(), String> {
+    let (_, pin) = load_identity(ip)?;
+    pin.ok_or("Register the network remote again for PIN-bound power verification.").map(|_| ())
+}
 
+async fn connect_power(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
     let (identity, pin) = load_identity(ip)?;
     let pin = pin.ok_or("Register the remote again to enable pinned power verification.")?;
     let remote = timeout(NETWORK_TIMEOUT, AndroidTvRemote::connect_address_with_pin(
@@ -472,7 +476,7 @@ async fn toggle_power_with_session(config: crate::config::Config, session: &mut 
     };
     let mut initial = "No registered network remote; power unknown.".to_owned();
     if let Some(ip) = ip.filter(|ip| has_identity(*ip)) {
-        if let Err(error) = require_test_identity(ip) { return (false, Err(error)); }
+        if let Err(error) = require_pinned_identity(ip) { return (false, Err(error)); }
         // Use the popup's existing connection just as the Back button does.
         // Establish a settled interactive connection only when needed.
         if session.as_ref().is_none_or(|remote| !remote.is_connected() || !remote.is_certificate_pinned()) {
