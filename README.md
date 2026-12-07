@@ -8,7 +8,7 @@ No cloud account, ADB, separate daemon, root privileges or third-party system bi
 
 > **Compatibility:** hardware support is still being verified. Wake-on-WLAN and Bluetooth-assisted wake depend on firmware and standby mode. Sending a packet or opening a connection does not prove that the projector woke.
 
-[Installation](#installation) · [First-time setup](#first-time-setup) · [Remote controls](#remote-controls) · [Incoming calls](#incoming-calls) · [Troubleshooting](#troubleshooting) · [Technical details](docs/remote-behavior.md)
+[Installation](#installation) · [First-time setup](#first-time-setup) · [Remote controls](#remote-controls) · [Incoming calls](#calls) · [Troubleshooting](#troubleshooting) · [Technical details](docs/remote-behavior.md)
 
 ## Features
 
@@ -21,7 +21,7 @@ No cloud account, ADB, separate daemon, root privileges or third-party system bi
 | Status | Queries reported power and volume over Remote v2 |
 | Wake-on-WLAN | Uses a manual or automatically learned Wi-Fi MAC |
 | Bluetooth | Uses an explicitly selected existing COSMIC pairing for experimental wake |
-| Call interruption | Optionally pauses and/or mutes on incoming KDE Connect calls |
+| Call interruption | Optionally pauses/mutes incoming calls and mutes active calls (including outgoing) |
 
 The native COSMIC interface follows the system theme and provides English and German primary labels, with Connect, Calls, Adv. and Diag settings.
 
@@ -128,14 +128,17 @@ The remote contains no diagnostic text area. **Settings → Diag** shows the las
 
 [Read the complete power and wake behavior](docs/remote-behavior.md#power-and-wake).
 
-## Incoming calls
+## Calls
 
-The optional integration uses local incoming-call notifications from the [COSMIC Connect KDE Connect service](https://github.com/cosmic-ext-orbit/kdeconnect/blob/master/kdeconnect-core/src/plugins/telephony.rs).
+The optional integration uses local ringing and active-call notifications from the [COSMIC Connect KDE Connect service](https://github.com/cosmic-ext-orbit/kdeconnect/blob/master/kdeconnect-core/src/plugins/telephony.rs).
 
 1. Register the network remote.
 2. Open **Settings → Calls** and enable **Call interruption**.
-3. Select **Pause playback**, **Mute sound**, or both.
-4. Use **Test pause and mute** to test the saved options without a phone call.
+3. Under **Incoming calls**, select **Pause playback**, **Mute sound**, or both.
+4. Optionally enable **Active calls → Mute sound** (off by default), including outgoing and answered incoming calls.
+5. Use **Test pause and mute** to test the saved actions without a phone call.
+
+KDE Connect does not distinguish outgoing from answered incoming calls in its active-call notification. Muting starts when that notification arrives, not necessarily when dialing starts. Active-call events never trigger pause.
 
 After an incoming test call, open **Settings → Diag → Call detection** and select **Refresh call diagnostics**.
 
@@ -143,7 +146,8 @@ After an incoming test call, open **Settings → Diag → Call detection** and s
 | --- | --- |
 | KDE Connect notifications | The local notification monitor is receiving messages |
 | Incoming-call matches | A notification matched the ringing-call format |
-| Verified incoming calls | Sender credentials matched the KDE Connect service |
+| Active-call matches | A notification matched the call-in-progress format |
+| Verified counts | Sender credentials matched the KDE Connect service |
 | Rejected / duplicates | A matching event was rejected or suppressed |
 | Last automatic interruption | Connection, pause and mute results, independent of detection |
 
