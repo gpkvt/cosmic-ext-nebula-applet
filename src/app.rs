@@ -227,9 +227,9 @@ impl App {
             b.width(Length::Fill).on_press_maybe(available.then_some(Message::Section(section)))
         };
         let heading = widget::Row::new().spacing(6).width(Length::Fill)
-            .push(tab(self.tr("Connection", "Verbindung"), Section::Connection))
+            .push(tab(self.tr("Connect", "Verbind."), Section::Connection))
             .push(tab(self.tr("Calls", "Anrufe"), Section::Calls))
-            .push(tab(self.tr("Advanced", "Erweitert"), Section::Advanced))
+            .push(tab(self.tr("Adv.", "Erw."), Section::Advanced))
             .push(tab("Diag", Section::Diagnostics));
         let content = match self.section {
             Section::Connection => self.connection_view(available),
