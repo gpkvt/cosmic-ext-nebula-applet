@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove RustCrypto `rsa` (GHSA-c38w-74pg-36hr / CVE-2023-49092) and its unused dependencies. Generate RSA identities via rcgen's AWS-LC backend and validate imported PKCS#8 keys against their certificates with the existing rustls AWS-LC provider. Preserve saved pairing format and certificate pins.
+
 - Retire idle interactive sessions after five seconds, allow newly authenticated sessions 250 ms to settle, and process already buffered server pings/disconnects before queued keys. Retain safe retry of demonstrably unsent keys only; no synthetic or duplicated key presses.
 
 - Remove the reserved feedback gap between Power and the directional pad. Display power feedback below the controls only when available.
