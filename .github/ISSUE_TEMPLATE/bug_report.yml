@@ -1,0 +1,80 @@
+name: Bug report
+description: Report a reproducible problem with the Nebula applet.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the README, troubleshooting guide and existing issues first.
+        Remove IP/MAC addresses, device names, phone numbers, PINs, keys and credentials from all reports and attachments.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the problem and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include the exact controls and relevant saved options (redacted).
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Applet version or Git commit
+      description: Use the installed version or the commit used to build it.
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Distribution and COSMIC version
+      placeholder: Pop!_OS 24.04, COSMIC version
+    validations:
+      required: true
+  - type: input
+    id: projector
+    attributes:
+      label: Projector model and firmware
+      description: If applicable, include the Android TV version.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Remote control or power
+        - Network discovery or registration
+        - Bluetooth or Wake-on-WLAN
+        - Call interruption
+        - Panel UI or settings
+        - Build or installation
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: integration
+    attributes:
+      label: Call integration (if applicable)
+      options:
+        - Not applicable
+        - COSMIC Connect (Heppen)
+        - Standard KDE Connect
+        - Unknown
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics and additional context
+      description: Refresh Settings → Diag and paste relevant redacted results. For wake issues, report whether the projector actually woke, not just whether a command was sent. Include standby/AC/battery conditions or call-event counts where relevant.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I checked existing issues and removed sensitive information.
+          required: true
