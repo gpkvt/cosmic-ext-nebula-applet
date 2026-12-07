@@ -1,0 +1,219 @@
+# Remote behavior and technical reference
+
+[Back to the README](../README.md) · [Bluetooth protocol research](nebula-ble.md)
+
+This document supplements the installation and everyday usage guide with transport behavior, safety constraints and controlled hardware tests.
+
+## Remote session lifecycle
+
+Opening the registered remote prepares an authenticated network connection without sending any keys.
+
+| Parameter | Value |
+| --- | --- |
+| Interactive queue | 64 entries, FIFO |
+| Idle connection expiration | 5 seconds |
+| Readiness grace period after authentication | 250 ms |
+| Unsent key expiration | 60 seconds |
+| Safe connection/unsent-key retries | At most one |
+
+- Cold connections use the full network handshake timeout.
+- Buffered server pings and disconnects are processed before queued keys.
+- Only a failed connection or a key known not to have begun transmission can be retried. Ambiguous writes are never replayed.
+- Later independently requested keys remain queued in order.
+- Closing the popup or entering settings cancels unsent work.
+- Power, Status and Settings are disabled while keys are pending. Power and Status close the interactive session before connecting independently.
+- The opt-in call adapter remains independent of the popup session.
+
+Delivery failures are retained in settings status. Routine delivery counters and debug messages are not displayed in the remote. A flushed frame and the readiness delay do not establish that Android executed a key.
+
+## Power and wake
+
+Power uses the saved PIN-bound remote's reported power state. Re-register legacy identities to enable this state-based control.
+
+### Standby
+
+1. Establish a fresh pinned connection and require an explicit power-on report.
+2. Send Android POWER. Some Android TV implementations ignore SLEEP.
+3. Wait up to three seconds for a standby event.
+4. If standby is not confirmed, reconnect to check the reported state.
+5. Retry once only if the first transmission succeeded and the fresh connection explicitly reports power still on.
+
+A failed send, disconnected verification or unknown state never authorizes another toggle. Standby is confirmed only by the remote's explicit power report.
+
+### Network wake
+
+When an authenticated connection reports standby, send one Android BACK key (4) without using Bluetooth.
+
+BACK was observed waking the projector; the network transport's effect must be verified by a reported power-on state. If the expected power event is absent, recheck with a fresh pinned handshake without repeating BACK.
+
+### Bluetooth-assisted fallback
+
+If network power is unavailable and a Bluetooth address is configured:
+
+1. Connect to the saved, existing paired Bluetooth device.
+2. Preserve diagnostics from the connection attempt, whether successful or failed.
+3. Recheck the pinned network connection.
+4. If standby is reported, send at most one BACK key.
+5. If the network is still unavailable, try the validated WoWLAN target and recheck authenticated power if possible.
+
+This is an experimental connection-based path, not a confirmed Nebula vendor wake command. Connecting may activate audio profiles and leaves Bluetooth connected. No guessed GATT writes, power toggles or changes to system pairings are made.
+
+To skip Bluetooth wake, clear the saved Bluetooth address or explicitly invoke `--wake-saved`.
+
+### Wake-on-WLAN
+
+When network power is unknown and no Bluetooth target is configured, Power sends a standard magic packet to the manual or validated cached Wi-Fi MAC.
+
+A standard magic packet comprises six FF bytes followed by sixteen copies of the MAC. Each eligible endpoint receives one packet (up to four in total), on UDP ports 9 and 7. A manually configured subnet broadcast uses only that address.
+
+No VPN or firewall policies are changed. There is no acknowledgement. A successful send, missing BlueZ pairing or open TCP service cannot prove power state.
+
+**Settings → Advanced → Last wake attempt** retains network, Bluetooth and WoWLAN diagnostics until another wake attempt or applet restart. Power feedback is displayed beneath the remote controls only when available.
+
+## Randomized Wi-Fi MACs
+
+### Automatic learning
+
+A MAC is learned only after a successful PIN-bound, server-certificate-pinned Remote v2 control connection, using the distribution's iproute2 utilities:
+
+- `ip route get` (JSON output)
+- `ip addr show` (JSON output)
+- `ip neigh show` (JSON output)
+
+The projector must be on the same IPv4 subnet, the route must be directly on an ARP-capable broadcast link and the neighbour must be REACHABLE.
+
+Discovery results and bare TCP reachability never authorize learning. No root privileges, ARP scanning or background polling are used.
+
+### Cache and broadcast validation
+
+| Property | Behavior |
+| --- | --- |
+| Scope | Private per-IP cache bound to the paired server certificate, local interface, local address and subnet broadcast |
+| Lifetime | 30 days |
+| Refresh | Successful pairing and Status connections, when possible |
+| Invalidation | Re-pairing or forgetting the local identity |
+| Before use | Recheck link context; refuse conflicting neighbours or routes through another interface |
+
+Interactive key delivery does not wait for neighbour discovery.
+
+With the default broadcast setting, the applet validates directed subnet and limited broadcast routes, skipping routes that leave the selected local interface. Broadcasts are source-bound.
+
+The manual MAC override bypasses learning and cache checks, but does not bypass local broadcast route validation when the projector IP is configured. Without a projector IP, an explicit MAC uses the configured destination and kernel-selected route.
+
+### Limitations
+
+- A new randomized MAC cannot be learned while the projector is completely offline.
+- Wake depends on firmware support for the address used in standby.
+- Proxy ARP, repeated subnet/interface configurations on different networks, VLANs and AP isolation can make neighbour information ambiguous.
+
+The cache is a best-effort local-link observation, not proof of hardware identity. If it fails, wake the projector with its physical remote and refresh Status.
+
+## Bluetooth device management
+
+Bluetooth authentication and Android TV network registration are separate.
+
+COSMIC Settings manages pairing, unpairing, connection and authentication. The applet reads existing BlueZ paired records without initiating discovery, changing trust or requesting authentication. The dropdown lists paired devices with unambiguous addresses and prioritizes Nebula/Capsule names for convenience; names are not proof of identity.
+
+A saved address is previewed only when it appears in the paired list. The saved Bluetooth address remains compatible with existing configurations. A manual address override is available in Advanced and is checked against an existing paired record before use.
+
+If the matching record is absent, manage the pairing in COSMIC, refresh the list and explicitly confirm the correct projector. The applet does not pair or substitute alternative devices.
+
+### Inspect BLE
+
+Use **Advanced → Connect & inspect Nebula BLE** or:
+
+```sh
+cosmic-ext-nebula-applet --probe-ble
+```
+
+This explicitly connects to the saved paired device and resolves GATT, even in standby. It reports service UUIDs and characteristic flags for the observed 2AFC candidate. It does not read arbitrary GATT values, send GATT writes or send power commands.
+
+The test may activate audio profiles and leaves the Bluetooth connection active. A standard BlueZ connection alone is not the proprietary Nebula Connect remote protocol and cannot confirm wake.
+
+See [Bluetooth protocol research](nebula-ble.md) for the current evidence and limitations. Do not send undocumented writes.
+
+## Wake testing and research
+
+### Controlled WoWLAN test
+
+1. Keep the projector on the same Wi-Fi network and initially connected to AC.
+2. Use Status while awake to learn its current Wi-Fi MAC.
+3. Put it in standby, not a long-press full shutdown.
+4. Run `cosmic-ext-nebula-applet --wake-saved`, or press Power with no Bluetooth address configured.
+5. Check the actual projected image and repeat after several minutes of standby and while on battery.
+
+The saved-settings CLI reports the destination and source binding, or a routing error; it never consults remote power state. The explicit MAC CLI remains a low-level send using the supplied broadcast.
+
+If Wi-Fi sleeps completely, the physical remote may be the only available wake method. Local routing, firewall rules and AP isolation can affect discovery and UDP delivery.
+
+### Experimental wake-method research
+
+With the projector in standby and the phone remote app closed:
+
+```sh
+cosmic-ext-nebula-applet --find-wake
+```
+
+The tester reads the same private applet configuration, uses the saved Bluetooth MAC and projector IP, and reuses a single existing paired Bluetooth session. It attempts a bounded address-filtered refresh only if the paired record is absent.
+
+- No new pairing, unrelated device selection or interactive confirmation.
+- If the transport cannot be prepared, remaining Bluetooth sequences are not executed.
+- A valid pinned network identity allows automatic power confirmation.
+- Without one, an initially unreachable Remote v2 TCP service becoming reachable on two successive probes is a **network-online candidate** only.
+- An already reachable service without a power verifier cannot provide a transition; the tool stops without commands.
+
+Raw JSON BLE variants are hypotheses only. A single explicit POWER experiment remains available:
+
+```sh
+cosmic-ext-nebula-applet --test-ble-power MODE --confirmed-standby
+```
+
+See [CLI wake-method research](nebula-ble.md#cli-wake-method-research) for supported modes and constraints. The normal applet wake transport is unchanged.
+
+## Call interruption
+
+The existing COSMIC Connect KDE Connect service does not publish a public telephony signal; it sends a desktop notification on ringing. The applet uses a filtered session D-Bus notification monitor, verifies the sender's Unix process ID against the KDE Connect service and matches its incoming-call notification prefix.
+
+The adapter ignores talking, missed-call and SMS notifications and suppresses duplicate attempts for ten seconds. No caller details are retained or logged.
+
+| Action | Key or condition |
+| --- | --- |
+| Pause | Explicit Android media pause (127), never play/pause toggle |
+| Mute | Send a single mute key only if the projector reports power on and known unmuted sound |
+| Unknown volume | Wait up to three seconds for a late initial report, then skip mute if still unknown |
+
+No application-level execution acknowledgement is available. If session-bus monitoring is denied, sender verification fails or the notification format changes, automatic triggering does not work. The manual command remains available. Do not weaken bus security policy to enable it.
+
+## Native layout and key mapping
+
+The remote uses native libcosmic buttons and containers with limited geometry-only styling in `src/remote_ui.rs`.
+
+- Rounded card, circular directional group with five separate clickable keys, and pill-shaped power/media keys.
+- Volume and program rockers with two independent native buttons, matching outer corners and larger +/− labels.
+- Three equal-width columns, aligned with Back/Home/Input and the media row.
+- Shared 408 × 840 logical-pixel popup for remote, settings and authentication; scrollable on smaller screens subject to compositor constraints.
+- Centered card and controls, symmetric settings padding, reserved native overlay scrollbar gutter.
+- Fixed settings header, equal-width tabs and autosave footer; native rows, right-aligned switches, full-width fields and aligned actions.
+- System theme colors and native interaction states; no background images, custom rendering engine, hard-coded palette or extra UI dependencies.
+
+Input uses TV_INPUT (178). Program up/down uses CHANNEL_UP (166) and CHANNEL_DOWN (167). The ineffective Focus control is removed. Device-specific handling remains unverified.
+
+## Registration security
+
+New pairings pin the exact server certificate on control connections. A changed certificate or different certificate on the pairing/control ports requires investigation or re-pairing.
+
+Legacy identities remain usable on a trusted LAN but cannot learn or use cached automatic MACs until re-paired. The applet rejects public IP addresses.
+
+Valid explicit address edits, network selections and call-interruption options are written atomically once the complete configuration is valid. Existing unreadable or malformed configuration files are never silently overwritten.
+
+## Automated tests
+
+```sh
+cargo check --workspace --all-targets --locked
+cargo test --workspace --all-targets --locked
+python3 -m unittest discover -s tests -p 'test_restart_applet.py'
+```
+
+Coverage includes configuration persistence, address validation, Bluetooth preview selection, magic packet structure and UDP loopback, file permissions, identity framing and matching, certificate pinning, pairing PIN format, key delivery and connection races, power-state guards, delayed call-mute volume reports, local route/neighbour validation and MAC cache expiry.
+
+CI uses the committed lockfile and does not contact a projector. Hardware interoperability remains separate from automated test success.
