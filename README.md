@@ -23,7 +23,7 @@ No cloud account, ADB, separate daemon, root privileges or third-party system bi
 | Bluetooth | Uses an explicitly selected existing COSMIC pairing for experimental wake |
 | Call interruption | Optionally pauses and/or mutes on incoming KDE Connect calls |
 
-The native COSMIC interface follows the system theme and provides English and German primary labels, with Connection, Calls, Advanced and Diag settings.
+The native COSMIC interface follows the system theme and provides English and German primary labels, with Connect, Calls, Adv. and Diag settings.
 
 ## Installation
 
@@ -63,16 +63,16 @@ Only file installation needs sudo. Restart requests affect running Nebula applet
 
 ### Register the network remote
 
-1. Turn on the projector and open the applet's **Settings → Connection**.
+1. Turn on the projector and open the applet's **Settings → Connect**.
 2. Enter its local IPv4 address or select **Find projector on Wi-Fi**. Choose the correct device yourself; discovery is not proof of identity.
 3. Select **Register remote** and enter the six hexadecimal digits shown on the projector.
 4. Return to the remote and select **Status** while the projector is awake. This also refreshes its automatically learned Wi-Fi MAC when possible.
 
-Bluetooth is not required for network registration. Renew older registrations via **Advanced → Re-register remote** to enable certificate pinning.
+Bluetooth is not required for network registration. Renew older registrations via **Adv. → Re-register remote** to enable certificate pinning.
 
 ### Configure Wake-on-WLAN (optional)
 
-Open **Settings → Advanced**:
+Open **Settings → Adv.**:
 
 | Setting | Recommended value |
 | --- | --- |
@@ -195,7 +195,7 @@ Configuration is stored in:
 ${XDG_CONFIG_HOME:-$HOME/.config}/cosmic-ext-nebula-applet/
 ```
 
-**Advanced → Forget local key** removes the local registration and learned MAC cache, but does not revoke authorization on the projector. Remove the corresponding remote on the projector separately.
+**Adv. → Forget local key** removes the local registration and learned MAC cache, but does not revoke authorization on the projector. Remove the corresponding remote on the projector separately.
 
 ## Development
 
