@@ -58,7 +58,7 @@ Then add **Nebula Remote** under **COSMIC Settings → Desktop → Panel → App
 | `make restart` | Request a restart of the installed applet |
 | `make uninstall` | Remove installed files; preserve saved configuration |
 
-Only file installation needs sudo. Restart requests affect running Nebula applets owned by the invoking desktop user; COSMIC's panel supervisor relaunches them. The panel itself is not restarted, and no standalone applet is launched. Staged installs with `DESTDIR` never restart live processes.
+Only file installation needs sudo. Restart requests affect running Nebula applets owned by the invoking desktop user; COSMIC's panel supervisor relaunches them. The panel itself is not restarted, and no standalone applet is launched. Staged installs with `DESTDIR` never restart live processes. Staged uninstalls use the same `DESTDIR` and do not use sudo or touch the live installation.
 
 ## First-time setup
 
@@ -166,7 +166,7 @@ QT_LOGGING_RULES="kdeconnect.plugin.telephony.debug=true;kdeconnect.plugin.pause
 
 For a systemd user service, set the value in its actual unit's `[Service]` drop-in using `Environment="QT_LOGGING_RULES=kdeconnect.plugin.telephony.debug=true;kdeconnect.plugin.pausemusic.debug=true"`, then restart that unit. Use `busctl --user status org.kde.kdeconnect` to identify the running process and its unit. Preserve other logging rules. If the daemon is not managed by a user unit or its logs are not in the journal, configure its existing launch environment instead. Nebula does not change it automatically.
 
-The telephony log identifies ringing separately from missed calls; the pausemusic logs identify its mute and unmute transitions, not call direction. Outgoing calls require the outgoing option. On the explicit unmute log, Nebula restores only confirmed mute changes and sends explicit PLAY after a successfully transmitted PAUSE on the same awake pinned projector. Actual playback state is unavailable, so resume is best effort and can start previously paused media. If the required logs are absent or a call-end transition is missed, restoration is not guaranteed. The plugin's cancellation events may also occur when ringing changes to talking; overlapping calls cannot be independently tracked.
+A verified start that performs no tracked action does not suppress later starts. If monitoring stops before a verified end, no automatic restoration is attempted. The telephony log identifies ringing separately from missed calls; the pausemusic logs identify its mute and unmute transitions, not call direction. Outgoing calls require the outgoing option. On the explicit unmute log, Nebula restores only confirmed mute changes and sends explicit PLAY after a successfully transmitted PAUSE on the same awake pinned projector. Actual playback state is unavailable, so resume is best effort and can start previously paused media. If the required logs are absent or a call-end transition is missed, restoration is not guaranteed. The plugin's cancellation events may also occur when ringing changes to talking; overlapping calls cannot be independently tracked.
 
 After an incoming test call, open **Settings → Diag → Call detection** and select **Refresh call diagnostics**.
 

@@ -38,5 +38,5 @@ install-files:
 	install -Dm0644 data/$(APP_ID).svg "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg"
 
 uninstall:
-	$(SUDO) rm -f "$(BINDIR)/$(APP_NAME)" "$(DATADIR)/applications/$(APP_ID).desktop" "$(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg"
+	$(if $(DESTDIR),,$(SUDO)) rm -f "$(DESTDIR)$(BINDIR)/$(APP_NAME)" "$(DESTDIR)$(DATADIR)/applications/$(APP_ID).desktop" "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg"
 
