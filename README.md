@@ -23,7 +23,7 @@ No cloud account, ADB, separate daemon, root privileges or third-party system bi
 | Bluetooth | Uses an explicitly selected existing COSMIC pairing for experimental wake |
 | Call interruption | Optionally pauses and/or mutes on incoming KDE Connect calls |
 
-The native COSMIC interface follows the system theme and provides English and German primary labels, with Connection, Calls and Advanced settings.
+The native COSMIC interface follows the system theme and provides English and German primary labels, with Connection, Calls, Advanced and Diag settings.
 
 ## Installation
 
@@ -117,14 +117,14 @@ Input and program keys use standard Android keycodes; the projector or foregroun
 | Reported state | Action |
 | --- | --- |
 | On | Send POWER and verify standby |
-| Standby | Send one BACK key over the authenticated network connection |
+| Standby | Send one BACK key using the same interactive session and delivery path as the Back button |
 | Unknown or network unavailable | Try configured Bluetooth-assisted wake and/or validated Wake-on-WLAN |
 
 Standby uses at most two POWER presses, and the second requires a successful first transmission and a fresh authenticated still-on report. An unknown outcome never authorizes another toggle.
 
-BACK was observed waking the projector; whether network BACK reproduces this behavior must be confirmed by a power report. Bluetooth-assisted wake remains experimental.
+The applet's Back button has been observed waking the projector. Power now reuses its transmission path when standby is reported; wake is confirmed only by a power report. Bluetooth-assisted wake remains experimental.
 
-Power feedback appears below the controls only when available. Detailed wake information is retained in **Settings → Advanced → Last wake attempt**.
+The remote contains no diagnostic text area. **Settings → Diag** shows the last power/wake result, key-delivery failures, call-monitor status and diagnostic actions. Status opens this tab directly.
 
 [Read the complete power and wake behavior](docs/remote-behavior.md#power-and-wake).
 
@@ -137,7 +137,7 @@ The optional integration uses local incoming-call notifications from the [COSMIC
 3. Select **Pause playback**, **Mute sound**, or both.
 4. Use **Test pause and mute** to test the saved options without a phone call.
 
-After an incoming test call, reopen **Settings → Calls** to see the last detection and interruption outcome.
+After an incoming test call, open **Settings → Diag** to see the last detection and interruption outcome.
 
 **Important limitations:**
 
@@ -156,10 +156,10 @@ No caller names, phone numbers, images or notification bodies are retained or lo
 | Projector not found | Same local network, mDNS, local routing, firewall and AP isolation; try the local IP manually |
 | Remote registration fails | Correct projector IP, on-screen PIN and network access |
 | Certificate changed | Investigate the device identity; re-register only the correct projector |
-| First key after inactivity | The applet queues keys during connection setup; check settings status for delivery failures |
+| First key after inactivity | The applet queues keys during connection setup; check Diag for delivery failures |
 | Wake-on-WLAN fails | Use standby rather than full shutdown; refresh Status while awake; check Wi-Fi MAC, firmware and broadcast routing |
-| Bluetooth wake fails | Verify the saved paired device in COSMIC and inspect Last wake attempt |
-| Call interruption fails | Check Calls settings and its latest outcome; try the manual test |
+| Bluetooth wake fails | Verify the saved paired device in COSMIC and inspect the last wake attempt in Diag |
+| Call interruption fails | Check Diag for the latest call outcome; try the manual test in Calls |
 | Updated applet still looks unchanged | Run `make restart` as your desktop user |
 
 A flushed remote frame does not guarantee that Android executed the command. An open TCP port, a Bluetooth connection or a transmitted magic packet does not confirm wake.

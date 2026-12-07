@@ -24,6 +24,7 @@ pub struct AndroidTvRemote {
     session: RemoteSession,
     device_info: AndroidTvDeviceInfo,
     features: AndroidTvRemoteFeatures,
+    certificate_pinned: bool,
 }
 
 impl fmt::Debug for AndroidTvRemote {
@@ -71,12 +72,14 @@ impl AndroidTvRemote {
     ) -> Result<Self, AndroidTvError> {
         let stream = connect(address, identity, expected).await?;
         let (read_half, write_half) = tokio::io::split(stream);
-        Self::start(
+        let mut remote = Self::start(
             FramedReader::new(read_half),
             FramedWriter::new(write_half),
             client_info,
         )
-        .await
+        .await?;
+        remote.certificate_pinned = expected.is_some();
+        Ok(remote)
     }
 
     async fn start<R, W>(
@@ -97,6 +100,7 @@ impl AndroidTvRemote {
             session,
             device_info,
             features,
+            certificate_pinned: false,
         })
     }
 
@@ -114,6 +118,11 @@ impl AndroidTvRemote {
     /// A concurrent disconnect is still possible; a key must not be retried.
     pub fn is_connected(&self) -> bool {
         self.session.is_connected()
+    }
+
+    /// Whether this connection authenticated an exact saved server certificate.
+    pub fn is_certificate_pinned(&self) -> bool {
+        self.certificate_pinned
     }
 
     /// Most recently observed power state.
