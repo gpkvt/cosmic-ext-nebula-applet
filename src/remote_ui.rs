@@ -160,7 +160,7 @@ mod tests {
     }
     #[test]
     fn all_three_column_groups_share_the_same_width() {
-        for gap in 4..=10 {
+        for gap in 4_u16..=10 {
             let navigation = 3.0 * COLUMN_WIDTH + 2.0 * f32::from(gap);
             let rockers = 3.0 * COLUMN_WIDTH + 2.0 * f32::from(gap);
             let media = 3.0 * COLUMN_WIDTH + 2.0 * f32::from(gap);
