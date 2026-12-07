@@ -21,10 +21,10 @@ Opening the registered remote prepares an authenticated network connection witho
 - Only a failed connection or a key known not to have begun transmission can be retried. Ambiguous writes are never replayed.
 - Later independently requested keys remain queued in order.
 - Closing the popup or entering settings cancels unsent work.
-- Power, Status and Settings are disabled while keys are pending. Power and Status close the interactive session before connecting independently.
+- Power, Status and Settings are disabled while keys are pending. Power uses the same popup command queue as Back, reusing a connected pinned session for wake. Standby and Status close that session before obtaining a fresh authenticated connection.
 - The opt-in call adapter remains independent of the popup session.
 
-Delivery failures are retained in settings status. Routine delivery counters and debug messages are not displayed in the remote. A flushed frame and the readiness delay do not establish that Android executed a key.
+Delivery failures are retained separately in Settings → Diag. No diagnostic text area or routine delivery counters appear in the remote. A flushed frame and the readiness delay do not establish that Android executed a key.
 
 ## Power and wake
 
@@ -42,9 +42,9 @@ A failed send, disconnected verification or unknown state never authorizes anoth
 
 ### Network wake
 
-When an authenticated connection reports standby, send one Android BACK key (4) without using Bluetooth.
+When a pinned interactive connection reports standby, send Android BACK (4) through the same transmit_key path as the ordinary Back button, without closing or reconnecting first. When no suitable session exists, prepare the normal interactive connection. Any definitely-unsent retry must recheck pinned standby; no ambiguous or flushed BACK is replayed.
 
-BACK was observed waking the projector; the network transport's effect must be verified by a reported power-on state. If the expected power event is absent, recheck with a fresh pinned handshake without repeating BACK.
+The applet's Back button has been observed waking the projector; the Power action's wake outcome must still be verified by a reported power-on state. If the expected power event is absent, recheck with a fresh pinned handshake without repeating BACK.
 
 ### Bluetooth-assisted fallback
 
@@ -68,7 +68,7 @@ A standard magic packet comprises six FF bytes followed by sixteen copies of the
 
 No VPN or firewall policies are changed. There is no acknowledgement. A successful send, missing BlueZ pairing or open TCP service cannot prove power state.
 
-**Settings → Advanced → Last wake attempt** retains network, Bluetooth and WoWLAN diagnostics until another wake attempt or applet restart. Power feedback is displayed beneath the remote controls only when available.
+**Settings → Diag** retains the last power action and last wake attempt, including network, Bluetooth and WoWLAN diagnostics, until the corresponding action is repeated or the applet restarts. The tab also contains key-delivery failures, call-monitor status, status refresh and BLE inspection. The remote has no diagnostic text area.
 
 ## Randomized Wi-Fi MACs
 
@@ -120,7 +120,7 @@ If the matching record is absent, manage the pairing in COSMIC, refresh the list
 
 ### Inspect BLE
 
-Use **Advanced → Connect & inspect Nebula BLE** or:
+Use **Diag → Connect & inspect Nebula BLE** or:
 
 ```sh
 cosmic-ext-nebula-applet --probe-ble
