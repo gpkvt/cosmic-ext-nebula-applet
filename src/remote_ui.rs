@@ -10,6 +10,8 @@ const PAD_DIAMETER: f32 = 236.0;
 const COLUMN_WIDTH: f32 = 80.0;
 const ROCKER_HEIGHT: f32 = 48.0;
 const ROCKER_GAP: u16 = 2;
+const NAV_ICON_SIZE: u16 = 16;
+const NAV_LABEL_SIZE: u16 = 15;
 
 fn key_radius(width: f32, height: f32) -> f32 {
     width.min(height) / 2.0
@@ -36,6 +38,27 @@ fn icon_key(icon: &'static str, label: &'static str, key: Key, enabled: bool) ->
     let button = shaped_key(widget::icon::from_name(icon).icon().size(24).into(),
         Message::Key(key), enabled, COLUMN_WIDTH, ROCKER_HEIGHT, false, [radius; 4]);
     widget::tooltip(button, widget::text(label), widget::tooltip::Position::Top).into()
+}
+
+// All three navigation buttons share the same native icon box, label size,
+// spacing and key geometry, rather than mixing font glyphs and SVG sizes.
+fn navigation_key(icon: widget::icon::Handle, label: &'static str, tooltip: &'static str,
+    key: Key, enabled: bool) -> Element<'static, Message> {
+    let content = widget::Row::new().spacing(3).align_y(cosmic::iced::Alignment::Center)
+        .push(icon.icon().size(NAV_ICON_SIZE))
+        .push(widget::text(label).size(NAV_LABEL_SIZE));
+    let button = shaped_key(content.into(), Message::Key(key), enabled,
+        COLUMN_WIDTH, 44.0, false, [key_radius(COLUMN_WIDTH, 44.0); 4]);
+    widget::tooltip(button, widget::text(tooltip), widget::tooltip::Position::Top).into()
+}
+
+// A symbolic source icon (arrow entering an open circle). Use the native
+// icon widget so the foreground follows COSMIC's button interaction states.
+fn input_icon() -> widget::icon::Handle {
+    const SOURCE_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="none" stroke="#000000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 4.1 A6 6 0 1 1 4.6 11.9"/><path d="M1 8 H9 M6 5 L9 8 L6 11"/></g></svg>"##;
+    let mut icon = widget::icon::from_svg_bytes(SOURCE_ICON);
+    icon.symbolic = true;
+    icon
 }
 
 fn column_heading(label: &'static str) -> Element<'static, Message> {
@@ -123,11 +146,12 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
                 .center_x(Length::Fixed(PAD_DIAMETER)).center_y(Length::Fixed(PAD_DIAMETER))
                 .class(rounded_surface(PAD_DIAMETER / 2.0, true)))
             .push(widget::Row::new().spacing(row_gap)
-                .push(key(tr("↩ Back", "↩ Zurück"), Key::Back, COLUMN_WIDTH, 44.0, false))
-                .push(key(tr("⌂ Home", "⌂ Start"), Key::Home, COLUMN_WIDTH, 44.0, false))
-                .push(widget::tooltip(key(tr("Input", "Quelle"), Key::Input, COLUMN_WIDTH, 44.0, false),
-                    widget::text(tr("Input selection", "Eingangsquelle")),
-                    widget::tooltip::Position::Top)))
+                .push(navigation_key(widget::icon::from_name("edit-undo-symbolic").handle(),
+                    tr("Back", "Zurück"), tr("Back", "Zurück"), Key::Back, keys_available))
+                .push(navigation_key(widget::icon::from_name("go-home-symbolic").handle(),
+                    tr("Home", "Start"), tr("Home", "Start"), Key::Home, keys_available))
+                .push(navigation_key(input_icon(), tr("Input", "Quelle"),
+                    tr("Input selection", "Eingangsquelle"), Key::Input, keys_available)))
             .push(widget::Row::new().spacing(row_gap)
                 .push(rocker(tr("VOL", "LAUTST."), Key::VolumeUp, Key::VolumeDown, keys_available, key_gap))
                 .push(widget::Column::new().spacing(key_gap)
