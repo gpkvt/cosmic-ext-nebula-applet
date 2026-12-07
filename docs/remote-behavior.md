@@ -114,7 +114,7 @@ Bluetooth authentication and Android TV network registration are separate.
 
 COSMIC Settings manages pairing, unpairing, connection and authentication. The applet reads existing BlueZ paired records without initiating discovery, changing trust or requesting authentication. The dropdown lists paired devices with unambiguous addresses and prioritizes Nebula/Capsule names for convenience; names are not proof of identity.
 
-A saved address is previewed only when it appears in the paired list. The saved Bluetooth address remains compatible with existing configurations. A manual address override is available in Advanced and is checked against an existing paired record before use.
+A saved address is previewed only when it appears in the paired list. The saved Bluetooth address remains compatible with existing configurations. A manual address override is available in Adv. and is checked against an existing paired record before use.
 
 If the matching record is absent, manage the pairing in COSMIC, refresh the list and explicitly confirm the correct projector. The applet does not pair or substitute alternative devices.
 
