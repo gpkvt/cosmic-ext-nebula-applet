@@ -423,8 +423,20 @@ async fn connect_power_for(ip: Ipv4Addr, expected: Option<[u8; 32]>) -> Result<A
     check_standby_pin(&pin, expected)?;
     let remote = connect_identity(ip, &identity, Some(&pin)).await
         .map_err(|error| format!("Power verification unavailable: {error}"))?;
-    if !remote.is_connected() { return Err("Remote disconnected; power unknown.".into()); }
-    Ok(remote)
+    // Use the same readiness window as the working interactive keys.
+    // A handshake alone does not mean the service is ready to act on a key.
+    settle_interactive(remote).await.map_err(|error| format!("Power verification unavailable: {error}"))
+}
+
+// Only retry establishment before any command is sent. Never use this for
+// a verification after an ambiguous or successfully transmitted power key.
+async fn retry_before_power<T, F>(mut connect: impl FnMut() -> F) -> Result<T, String>
+where F: std::future::Future<Output = Result<T, String>> {
+    match connect().await {
+        Ok(remote) => Ok(remote),
+        Err(first) => connect().await.map_err(|second|
+            format!("First power connection: {first} Second power connection: {second}")),
+    }
 }
 
 const MAX_STANDBY_ATTEMPTS: usize = 2;
@@ -444,7 +456,12 @@ async fn standby_on(ip: Ipv4Addr, mut remote: AndroidTvRemote, expected: Option<
             return Ok("Projector reports standby; no further power key sent.".into());
         }
         let mut events = remote.subscribe();
-        let sent = matches!(timeout(Duration::from_secs(5), remote.press_power_key()).await, Ok(Ok(())));
+        let send_error = match timeout(Duration::from_secs(5), remote.press_power_key()).await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(format!("POWER transmission failed: {error}.")),
+            Err(_) => Some("POWER transmission timed out; outcome unknown.".into()),
+        };
+        let sent = send_error.is_none();
         let observed = if sent {
             timeout(Duration::from_secs(3), async {
                 loop {
@@ -467,7 +484,8 @@ async fn standby_on(ip: Ipv4Addr, mut remote: AndroidTvRemote, expected: Option<
         // new handshake positively reports that the projector is still on.
         remote = match connect_power_for(ip, expected).await {
             Ok(remote) => remote,
-            Err(error) => return Err(format!("Standby not confirmed; power unknown, not retried: {error}")),
+            Err(error) => return Err(format!("{} Standby not confirmed; power unknown, not retried: {error}",
+                send_error.as_deref().unwrap_or("POWER sent; no standby event observed."))),
         };
         let fresh = remote.is_connected().then(|| remote.powered_on());
         if fresh == Some(false) {
@@ -476,10 +494,14 @@ async fn standby_on(ip: Ipv4Addr, mut remote: AndroidTvRemote, expected: Option<
         }
         if !retry_standby(attempt, sent, fresh) {
             close(remote).await;
-            return Err(if fresh == Some(true) {
+            let outcome = if fresh == Some(true) {
                 format!("Projector still reports power on after {attempt} standby attempt(s); no further retry.")
             } else {
                 "Standby not confirmed; power unknown, not retried.".into()
+            };
+            return Err(match send_error {
+                Some(error) => format!("{error} {outcome}"),
+                None => outcome,
             });
         }
     }
@@ -514,34 +536,30 @@ async fn toggle_power_with_session(config: crate::config::Config, session: &mut 
     let mut initial = "No registered network remote; power unknown.".to_owned();
     if let Some(ip) = ip.filter(|ip| has_identity(*ip)) {
         if let Err(error) = require_pinned_identity(ip) { return (false, Err(error)); }
-        // Use the popup's existing connection just as the Back button does.
-        // Establish a settled interactive connection only when needed.
-        if session.as_ref().is_none_or(|remote| !remote.is_connected() || !remote.is_certificate_pinned()) {
-            if let Some(remote) = session.take() { close(remote).await; }
-            match connect_interactive(ip).await {
-                Ok(remote) => *session = Some(remote),
-                Err(error) => initial = format!("Initial network power check unavailable: {error}"),
-            }
+        // Reuse a valid interactive standby session for BACK. Once an on
+        // report selects standby, never switch this click to a wake action.
+        let previous_power = session.as_ref()
+            .filter(|remote| remote.is_connected() && remote.is_certificate_pinned())
+            .map(AndroidTvRemote::powered_on);
+        if previous_power == Some(false) {
+            return (true, wake_on_session(ip, session, "Network remote reports standby.".into()).await);
         }
-        if let Some(remote) = session.as_ref() {
-            if remote.is_connected() && remote.is_certificate_pinned() && !remote.powered_on() {
+        if let Some(remote) = session.take() { close(remote).await; }
+
+        // If no usable interactive session exists, a single fresh settled
+        // handshake can both choose the action and authorize standby. Avoid
+        // connecting, closing and immediately reconnecting unnecessarily.
+        match retry_before_power(|| connect_power(ip)).await {
+            Ok(remote) if previous_power == Some(true) || remote.powered_on() =>
+                return (false, standby_on(ip, remote, None).await),
+            Ok(remote) => {
+                *session = Some(remote);
                 return (true, wake_on_session(ip, session, "Network remote reports standby.".into()).await);
             }
-        }
-        if let Some(remote) = session.take() {
-            close(remote).await;
-            // Standby still requires a fresh pinned power-on report.
-            match connect_power(ip).await {
-                Ok(remote) if remote.is_connected() && remote.powered_on() =>
-                    return (false, standby_on(ip, remote, None).await),
-                Ok(remote) if remote.is_connected() =>
-                    return (true, wake_network(ip, remote, "Network remote reports standby.".into()).await),
-                Ok(remote) => {
-                    close(remote).await;
-                    initial = "Network remote disconnected; power unknown.".into();
-                }
-                Err(error) => initial = format!("Initial network power check unavailable: {error}"),
+            Err(error) if previous_power == Some(true) => {
+                return (false, Err(format!("Standby selected, but fresh power verification failed; no wake or POWER sent: {error}")));
             }
+            Err(error) => initial = format!("Initial network power check unavailable: {error}"),
         }
     }
     let result: KeyResult = async {
@@ -830,8 +848,8 @@ async fn wake_on_session(ip: Ipv4Addr, session: &mut Option<AndroidTvRemote>, mu
 }
 
 async fn wake_network(ip: Ipv4Addr, remote: AndroidTvRemote, report: String) -> KeyResult {
-    let remote = settle_interactive(remote).await?;
-    if remote.powered_on() {
+    // All callers already use the settled pinned power connection.
+    if remote.is_connected() && remote.powered_on() {
         close(remote).await;
         return Ok(format!("{report} Network remote reports power on; no key sent."));
     }
@@ -917,6 +935,31 @@ mod tests {
         assert!(check_standby_pin(b"original certificate", Some(expected)).is_ok());
         assert!(check_standby_pin(b"different certificate", Some(expected)).is_err());
         assert!(check_standby_pin(b"different certificate", None).is_ok());
+    }
+
+    #[tokio::test]
+    async fn power_connection_retries_only_before_command() {
+        use std::{cell::Cell, future::ready};
+        let count = Cell::new(0);
+        let recovered = retry_before_power(|| {
+            count.set(count.get() + 1);
+            ready(if count.get() == 1 { Err("cold connection failed".into()) } else { Ok(42) })
+        }).await;
+        assert_eq!(recovered.unwrap(), 42);
+        assert_eq!(count.get(), 2);
+        count.set(0);
+        let error = retry_before_power(|| {
+            count.set(count.get() + 1);
+            ready(Err::<(), _>(format!("failure {}", count.get())))
+        }).await.unwrap_err();
+        assert_eq!(count.get(), 2);
+        assert!(error.contains("failure 1") && error.contains("failure 2"));
+        count.set(0);
+        assert_eq!(retry_before_power(|| {
+            count.set(count.get() + 1);
+            ready(Ok(42))
+        }).await.unwrap(), 42);
+        assert_eq!(count.get(), 1);
     }
 
     #[test]
