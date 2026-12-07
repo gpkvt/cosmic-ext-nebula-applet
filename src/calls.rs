@@ -3,8 +3,19 @@
 //! implementation. Only its incoming-call desktop notification is consumed.
 use crate::{config::{Config, local_ip}, remote};
 use futures_util::TryStreamExt;
-use std::{collections::HashMap, net::Ipv4Addr, time::{Duration, Instant}};
+use std::{collections::HashMap, net::Ipv4Addr, sync::Mutex, time::{Duration, Instant}};
 use zbus::{Connection, MessageStream, Variant};
+
+// Only operational status, never notification content or caller identity.
+static STATUS: Mutex<String> = Mutex::new(String::new());
+
+fn set_status(message: impl Into<String>) {
+    if let Ok(mut status) = STATUS.lock() { *status = message.into(); }
+}
+
+pub fn status() -> String {
+    STATUS.lock().map(|status| status.clone()).unwrap_or_default()
+}
 
 const KDE_SERVICE: &str = "io.github.hepp3n.kdeconnect";
 const RULE: &str = "type='method_call',interface='org.freedesktop.Notifications',member='Notify',path='/org/freedesktop/Notifications',arg0='KDE Connect'";
@@ -35,10 +46,15 @@ async fn process_id(connection: &Connection, name: &str) -> Option<u32> {
 async fn run(options: Options) -> Result<(), String> {
     let verifier = Connection::session().await.map_err(|_| "Session bus unavailable.")?;
     let monitor = Connection::session().await.map_err(|_| "Session bus unavailable.")?;
-    monitor.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus",
-        Some("org.freedesktop.DBus.Monitoring"), "BecomeMonitor", &(vec![RULE], 0u32))
-        .await.map_err(|_| "Session bus denied notification monitoring.")?;
-    let mut stream = MessageStream::from(monitor);
+    // Subscribe before enabling monitoring so notifications immediately after
+    // BecomeMonitor are not lost before the stream is activated.
+    let mut stream = MessageStream::from(monitor.clone());
+    tokio::time::timeout(Duration::from_secs(3), monitor.call_method(
+        Some("org.freedesktop.DBus"), "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus.Monitoring"), "BecomeMonitor", &(vec![RULE], 0u32)))
+        .await.map_err(|_| "Notification monitor setup timed out.")?
+        .map_err(|_| "Session bus denied notification monitoring.")?;
+    set_status("Listening for incoming KDE Connect calls.");
     let mut last_attempt: Option<Instant> = None;
     while Options::load() == Some(options) {
         let message = match tokio::time::timeout(Duration::from_secs(2), stream.try_next()).await {
@@ -52,8 +68,6 @@ async fn run(options: Options) -> Result<(), String> {
         let Some(sender) = header.sender() else { continue; };
         // notify-rust may use its own bus connection. Verify its Unix PID
         // matches the current KDE Connect service rather than trust appname.
-        let Some(service_pid) = process_id(&verifier, KDE_SERVICE).await else { continue; };
-        if process_id(&verifier, sender.as_str()).await != Some(service_pid) { continue; }
         let body = message.body();
         // Keep notification contents inside this scope, never log, persist
         // or pass caller details to a remote command.
@@ -65,14 +79,28 @@ async fn run(options: Options) -> Result<(), String> {
             }
         };
         if !is_call || Options::load() != Some(options) { continue; }
+        let Some(service_pid) = process_id(&verifier, KDE_SERVICE).await else {
+            set_status("Incoming notification ignored: KDE Connect service unavailable.");
+            continue;
+        };
+        if process_id(&verifier, sender.as_str()).await != Some(service_pid) {
+            set_status("Incoming notification ignored: sender could not be verified.");
+            continue;
+        }
+        if Options::load() != Some(options) { continue; }
         if last_attempt.is_some_and(|last| last.elapsed() < Duration::from_secs(10)) { continue; }
         last_attempt = Some(Instant::now());
-        if remote::has_identity(options.ip) {
-            // Bounded action; never retry a potentially delivered mute toggle.
-            if remote::interrupt(options.ip, options.pause, options.mute).await.is_err() {
-                eprintln!("Nebula call interruption could not contact the paired projector.");
-            }
+        if !remote::has_identity(options.ip) {
+            set_status("Incoming call detected; projector is not registered.");
+            continue;
         }
+        set_status("Incoming call detected; checking projector.");
+        // Bounded action; never retry a potentially delivered mute toggle.
+        let outcome = remote::interrupt(options.ip, options.pause, options.mute).await;
+        set_status(match outcome {
+            Ok(report) => format!("Incoming call detected. {report}"),
+            Err(error) => format!("Incoming call detected. {error}"),
+        });
     }
     Ok(())
 }
@@ -83,7 +111,12 @@ pub fn start() {
         runtime.block_on(async {
             loop {
                 if let Some(options) = Options::load() {
-                    if let Err(error) = run(options).await { eprintln!("Nebula call integration unavailable: {error}"); }
+                    if let Err(error) = run(options).await {
+                        set_status(format!("Call integration unavailable: {error}"));
+                        eprintln!("Nebula call integration unavailable: {error}");
+                    }
+                } else {
+                    set_status("Call interruption disabled or settings incomplete.");
                 }
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }

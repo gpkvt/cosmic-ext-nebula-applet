@@ -299,6 +299,12 @@ impl App {
                 .add(widget::settings::item::builder(self.tr("Mute sound", "Ton stummschalten"))
                     .toggler_maybe(self.draft.call_mute, enabled.then_some(|_| Message::ToggleCallMute))))
             .push(widget::text::caption(self.tr("Uses local KDE Connect ringing notifications. No automatic wake or resume. Mute requires a known unmuted state. Trusted LAN only.", "Nutzt lokale KDE-Connect-Anrufbenachrichtigungen. Kein automatisches Aufwecken oder Fortsetzen. Stummschaltung nur bei bekanntem Tonstatus. Nur vertrauenswürdiges LAN.")))
+            .push_maybe(self.draft.call_enabled.then(|| {
+                let status = cosmic_ext_nebula_applet::calls::status();
+                widget::text::caption(if status.is_empty() {
+                    self.tr("Call monitor starting…", "Anrufüberwachung startet…").to_string()
+                } else { status })
+            }))
             .push(self.settings_action(self.button(self.tr("Test pause and mute", "Pause und Stumm testen"), Message::InterruptNow, available && self.ip().is_ok_and(remote::has_identity))))
     }
 
