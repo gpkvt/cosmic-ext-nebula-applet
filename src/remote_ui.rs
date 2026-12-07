@@ -89,8 +89,14 @@ fn action_button(label: &'static str, message: Message, enabled: bool) -> Elemen
     widget::button::standard(label).on_press_maybe(enabled.then_some(message)).into()
 }
 
-pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wake: bool, can_status: bool, german: bool, pending_keys: usize, timer_active: bool) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
+pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wake: bool, can_status: bool, german: bool, pending_keys: usize, countdown: Option<String>) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
         let tr = |en: &'static str, de: &'static str| if german { de } else { en };
+        let timer_active = countdown.is_some();
+        let caption = countdown.unwrap_or_else(|| if paired {
+            tr("Remote registered locally", "Fernbedienung lokal registriert").to_owned()
+        } else {
+            tr("Setup required", "Einrichtung erforderlich").to_owned()
+        });
         let keys_available = available && paired && pending_keys < cosmic_ext_nebula_applet::remote::KEY_QUEUE_LIMIT;
         let key = |label, key_code, width, height, accent| key_button(label, Message::Key(key_code), keys_available, width, height, accent);
         let theme = cosmic::theme::active();
@@ -110,7 +116,7 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
                 .push(spacer()).push(key("▼", Key::Down, DIRECTION_KEY, DIRECTION_KEY, false)).push(spacer()));
         let body = widget::Column::new().spacing(group_gap).width(Length::Fill).align_x(cosmic::iced::Alignment::Center)
             .push(widget::text::title3("NEBULA"))
-            .push(widget::text::caption(if paired { tr("Remote registered locally", "Fernbedienung lokal registriert") } else { tr("Setup required", "Einrichtung erforderlich") }))
+            .push(widget::text::caption(caption))
             .push(key_button(tr("⏻  Power", "⏻  Ein / Aus"), Message::Power, available && power_available && (paired || can_wake), 256.0, 44.0, true))
             .push(widget::container(pad)
                 .width(Length::Fixed(PAD_DIAMETER)).height(Length::Fixed(PAD_DIAMETER))

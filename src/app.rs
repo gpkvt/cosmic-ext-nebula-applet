@@ -107,6 +107,13 @@ impl SleepTimer {
         self.deadline.saturating_duration_since(now)
     }
 
+    fn countdown(self, now: Instant) -> String {
+        let remaining = self.remaining(now);
+        // Round up so an active timer never displays zero before its deadline.
+        let left = remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0);
+        format!("Standby in {:02}:{:02}:{:02}", left / 3600, (left / 60) % 60, left % 60)
+    }
+
     fn accepts(self, generation: u64) -> bool {
         self.generation == generation
     }
@@ -311,18 +318,14 @@ impl App {
     fn remote_view(&self) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
         let available = !self.busy && self.pairing.is_none();
         let paired = self.ip().is_ok_and(remote::has_identity);
-        crate::remote_ui::view(available, self.pending_keys == 0, paired, Mac::parse(&self.config.bluetooth_mac).is_ok() || !self.config.wifi_mac.is_empty() || paired, self.ip().is_ok(), self.german, self.pending_keys, self.sleep_timer.is_some())
+        crate::remote_ui::view(available, self.pending_keys == 0, paired, Mac::parse(&self.config.bluetooth_mac).is_ok() || !self.config.wifi_mac.is_empty() || paired, self.ip().is_ok(), self.german, self.pending_keys, self.sleep_timer.map(|timer| timer.countdown(Instant::now())))
     }
 
     fn timer_view(&self) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
         let available = !self.busy && self.pairing.is_none();
         let paired = self.ip().is_ok_and(remote::has_identity);
         let status = match self.sleep_timer {
-            Some(timer) => {
-                let left = timer.remaining(Instant::now()).as_secs();
-                format!("{} {:02}:{:02}:{:02}", self.tr("Standby in", "Standby in"),
-                    left / 3600, (left / 60) % 60, left % 60)
-            }
+            Some(timer) => timer.countdown(Instant::now()),
             None => self.tr("Timer off", "Timer aus").to_owned(),
         };
         let mut content = widget::Column::new().spacing(12).width(Length::Fill)
@@ -879,6 +882,12 @@ mod tests {
             pin: [0; 32],
             notebook_action: NotebookAction::KeepOn,
         };
+        assert_eq!(timer.countdown(now), "Standby in 00:01:00");
+        assert_eq!(timer.countdown(now + Duration::from_millis(1)), "Standby in 00:01:00");
+        assert_eq!(timer.countdown(now + Duration::from_secs(59)), "Standby in 00:00:01");
+        assert_eq!(timer.countdown(now + Duration::from_millis(59_999)), "Standby in 00:00:01");
+        assert_eq!(timer.countdown(now + Duration::from_secs(60)), "Standby in 00:00:00");
+        assert_eq!(timer.countdown(now + Duration::from_secs(90)), "Standby in 00:00:00");
         assert!(!timer.accepts(1));
         assert!(timer.accepts(2));
         assert_eq!(timer.remaining(now), Duration::from_secs(60));
