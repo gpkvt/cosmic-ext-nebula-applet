@@ -316,12 +316,12 @@ mod tests {
     #[test]
     fn decodes_actual_notify_signature_without_retaining_caller_data() {
         let hints: HashMap<&str, Variant<'_>> = HashMap::new();
-        let notification = zbus::Message::method_call("/org/freedesktop/Notifications", "Notify").unwrap()
-            .interface("org.freedesktop.Notifications").unwrap()
-            .destination("org.freedesktop.Notifications").unwrap()
+        let notification = zbus::Message::method_call("/org/freedesktop/Notifications", "Notify")
+            .interface("org.freedesktop.Notifications")
+            .destination("org.freedesktop.Notifications")
             .build(&("KDE Connect", 0u32, "call-start-symbolic", "📞 Incoming call from Example", "Device: Example", Vec::<&str>::new(), hints, 10_000i32)).unwrap();
         assert_eq!(is_incoming_notification(&notification), Ok(true));
-        let malformed = zbus::Message::method_call("/org/freedesktop/Notifications", "Notify").unwrap()
+        let malformed = zbus::Message::method_call("/org/freedesktop/Notifications", "Notify")
             .build(&("KDE Connect",)).unwrap();
         assert_eq!(is_incoming_notification(&malformed), Err(()));
     }
@@ -367,9 +367,9 @@ mod tests {
         }).await.expect("monitor did not receive unique-name registration");
         assert!(senders.verified(&client_name));
         let hints: HashMap<&str, Variant<'_>> = HashMap::new();
-        let notification = zbus::Message::method_call("/org/freedesktop/Notifications", "Notify").unwrap()
-            .interface("org.freedesktop.Notifications").unwrap()
-            .destination(KDE_SERVICE).unwrap()
+        let notification = zbus::Message::method_call("/org/freedesktop/Notifications", "Notify")
+            .interface("org.freedesktop.Notifications")
+            .destination(KDE_SERVICE)
             .build(&("KDE Connect", 0u32, "call-start-symbolic", "📞 Incoming call from Example", "Device: Example", Vec::<&str>::new(), hints, 10_000i32)).unwrap();
         client.send(&notification).await.unwrap();
         let message = tokio::time::timeout(Duration::from_secs(3), async {
