@@ -314,6 +314,9 @@ where
 {
     loop {
         tokio::select! {
+            // A buffered EOF/error or server ping must be processed before
+            // accepting another key write on a potentially stale session.
+            biased;
             frame = reader.read_frame() => {
                 let frame = frame?;
                 trace_inbound_frame("established session", frame);
@@ -748,6 +751,65 @@ mod tests {
         assert_eq!(session.volume(), Some(expected_volume));
         session.close().await.unwrap();
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn buffered_disconnect_is_processed_before_first_queued_key() {
+        let (client, server) = tokio::io::duplex(1024);
+        let (reader, writer) = tokio::io::split(client);
+        let (commands, receiver) = mpsc::channel(1);
+        let (events, _) = broadcast::channel(1);
+        let (power, _) = watch::channel(true);
+        let (volume, _) = watch::channel(None);
+        let (reply, result) = oneshot::channel();
+        let started = Arc::new(AtomicBool::new(false));
+        assert!(commands.try_send(RemoteCommand::Key {
+            key_code: AndroidTvKeyCode::HOME,
+            action: AndroidTvKeyAction::Press,
+            started: started.clone(),
+            reply,
+        }).is_ok());
+        // Both the queued command and peer EOF are ready before the actor runs.
+        drop(server);
+        assert!(run_remote(FramedReader::new(reader), FramedWriter::new(writer),
+            receiver, &events, &power, &volume).await.is_err());
+        assert!(!started.load(Ordering::Acquire));
+        assert!(result.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn buffered_ping_is_answered_before_first_queued_key() {
+        let (client, server) = tokio::io::duplex(1024);
+        let (reader, writer) = tokio::io::split(client);
+        let (server_reader, server_writer) = tokio::io::split(server);
+        let mut server_reader = FramedReader::new(server_reader);
+        let mut server_writer = FramedWriter::new(server_writer);
+        send(&mut server_writer, RemoteMessage {
+            ping_request: Some(RemotePingRequest { value: 42, auxiliary_value: 0 }),
+            ..RemoteMessage::default()
+        }).await;
+        let (commands, receiver) = mpsc::channel(1);
+        let (events, _) = broadcast::channel(1);
+        let (power, _) = watch::channel(true);
+        let (volume, _) = watch::channel(None);
+        let (reply, result) = oneshot::channel();
+        let started = Arc::new(AtomicBool::new(false));
+        assert!(commands.try_send(RemoteCommand::Key {
+            key_code: AndroidTvKeyCode::HOME,
+            action: AndroidTvKeyAction::Press,
+            started: started.clone(),
+            reply,
+        }).is_ok());
+        drop(commands);
+        run_remote(FramedReader::new(reader), FramedWriter::new(writer),
+            receiver, &events, &power, &volume).await.unwrap();
+        assert_eq!(receive(&mut server_reader).await.ping_response.unwrap().value, 42);
+        assert_eq!(receive(&mut server_reader).await.key_inject.unwrap().key_code,
+            AndroidTvKeyCode::HOME.0);
+        assert!(started.load(Ordering::Acquire));
+        assert!(result.await.unwrap().is_ok());
+        // The actor closes after the queue is drained; no dummy or duplicate key.
+        assert!(server_reader.read_frame().await.is_err());
     }
 
     #[tokio::test]

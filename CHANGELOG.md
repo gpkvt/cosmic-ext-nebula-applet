@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retire idle interactive sessions after five seconds, allow newly authenticated sessions 250 ms to settle, and process already buffered server pings/disconnects before queued keys. Retain safe retry of demonstrably unsent keys only; no synthetic or duplicated key presses.
+
 - Remove the reserved feedback gap between Power and the directional pad. Display power feedback below the controls only when available.
 
 - Activate the call notification stream before enabling monitoring, bound monitor setup, and expose the last call interruption outcome in Calls settings only. Wait for a late Remote v2 volume report before guarded mute, without replaying toggles or sending wake commands.

@@ -196,7 +196,11 @@ async fn close(remote: AndroidTvRemote) {
 
 pub const KEY_QUEUE_LIMIT: usize = 64;
 const KEY_MAX_AGE: Duration = Duration::from_secs(60);
-const KEY_IDLE: Duration = Duration::from_secs(20);
+// Retire idle interactive sockets before the next burst of keys. A locally
+// open TCP/TLS socket is not evidence that the remote service still accepts keys.
+const KEY_IDLE: Duration = Duration::from_secs(5);
+// Give a freshly started Remote Service time to process its initial state.
+const KEY_READY_GRACE: Duration = Duration::from_millis(250);
 type KeyResult = Result<String, String>;
 
 struct QueuedKey {
@@ -250,6 +254,18 @@ fn can_retry_key(error: &AndroidTvError) -> bool {
     matches!(error, AndroidTvError::KeyNotSent)
 }
 
+async fn connect_interactive(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
+    let remote = connect_remote(ip, false).await?;
+    // The transport task processes initial messages/pings during this window.
+    // No synthetic key or power command is sent. A disconnect here is
+    // definitely before key transmission, so connecting again is safe.
+    tokio::time::sleep(KEY_READY_GRACE).await;
+    if !remote.is_connected() {
+        return Err("Remote disconnected before interactive readiness.".into());
+    }
+    Ok(remote)
+}
+
 async fn transmit_key(ip: Ipv4Addr, session: &mut Option<AndroidTvRemote>, key: Key, created: Instant) -> KeyResult {
     for attempt in 0..2 {
         if created.elapsed() >= KEY_MAX_AGE {
@@ -257,7 +273,7 @@ async fn transmit_key(ip: Ipv4Addr, session: &mut Option<AndroidTvRemote>, key: 
         }
         if session.as_ref().is_none_or(|remote| !remote.is_connected()) {
             *session = None;
-            match connect_remote(ip, false).await {
+            match connect_interactive(ip).await {
                 Ok(remote) => *session = Some(remote),
                 Err(_) if attempt == 0 => continue,
                 Err(error) => return Err(format!("{key:?}: not sent; {error}")),
@@ -296,7 +312,7 @@ async fn run_keys(ip: Ipv4Addr, mut queue: mpsc::Receiver<QueuedKey>, mut cancel
     let mut session = tokio::select! {
         biased;
         _ = cancelled.changed() => return,
-        result = connect_remote(ip, false) => result.ok(),
+        result = connect_interactive(ip) => result.ok(),
     };
     loop {
         let next = tokio::select! {
