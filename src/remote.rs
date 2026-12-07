@@ -172,15 +172,23 @@ async fn connect(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
     connect_remote(ip, true).await
 }
 
+async fn load_identity_async(ip: Ipv4Addr) -> Result<(AndroidTvRemoteIdentity, Option<Vec<u8>>), String> {
+    tokio::task::spawn_blocking(move || load_identity(ip))
+        .await.map_err(|_| "Identity loading failed.".to_string())?
+}
+
+async fn connect_identity(ip: Ipv4Addr, identity: &AndroidTvRemoteIdentity, pin: Option<&[u8]>) -> Result<AndroidTvRemote, String> {
+    timeout(NETWORK_TIMEOUT, AndroidTvRemote::connect_address_with_pin(
+        SocketAddr::new(IpAddr::V4(ip), 6466), identity, AndroidTvRemoteClientInfo::default(), pin))
+        .await.map_err(|_| "Remote connection timed out.".to_string())?
+        .map_err(|e| format!("Remote connection failed: {e}"))
+}
+
 // Keep neighbour discovery off the interactive key delivery path. When it
 // is requested, use the exact certificate pin that authenticated this session.
 async fn connect_remote(ip: Ipv4Addr, learn_mac: bool) -> Result<AndroidTvRemote, String> {
-    let (identity, pin) = tokio::task::spawn_blocking(move || load_identity(ip))
-        .await.map_err(|_| "Identity loading failed.".to_string())??;
-    let remote = timeout(NETWORK_TIMEOUT, AndroidTvRemote::connect_address_with_pin(
-        SocketAddr::new(IpAddr::V4(ip), 6466), &identity, AndroidTvRemoteClientInfo::default(), pin.as_deref()))
-        .await.map_err(|_| "Remote connection timed out.".to_string())?
-        .map_err(|e| format!("Remote connection failed: {e}"))?;
+    let (identity, pin) = load_identity_async(ip).await?;
+    let remote = connect_identity(ip, &identity, pin.as_deref()).await?;
     if learn_mac && remote.is_connected() {
         if let Some(pin) = pin.as_deref() {
             let _ = timeout(Duration::from_secs(3), neighbor::learn(ip, pin)).await;
@@ -389,12 +397,10 @@ fn require_pinned_identity(ip: Ipv4Addr) -> Result<(), String> {
 }
 
 async fn connect_power(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
-    let (identity, pin) = load_identity(ip)?;
+    let (identity, pin) = load_identity_async(ip).await?;
     let pin = pin.ok_or("Register the remote again to enable pinned power verification.")?;
-    let remote = timeout(NETWORK_TIMEOUT, AndroidTvRemote::connect_address_with_pin(
-        SocketAddr::new(IpAddr::V4(ip), 6466), &identity, AndroidTvRemoteClientInfo::default(), Some(&pin)))
-        .await.map_err(|_| "Power verification connection timed out.")?
-        .map_err(|e| format!("Power verification unavailable: {e}"))?;
+    let remote = connect_identity(ip, &identity, Some(&pin)).await
+        .map_err(|error| format!("Power verification unavailable: {error}"))?;
     if !remote.is_connected() { return Err("Remote disconnected; power unknown.".into()); }
     Ok(remote)
 }
@@ -613,18 +619,15 @@ pub(crate) struct CallChanges {
     muted: bool,
 }
 
-fn call_pin_digest(ip: Ipv4Addr) -> Result<[u8; 32], String> {
-    use sha2::{Digest, Sha256};
-    let (_, pin) = load_identity(ip)?;
-    let pin = pin.ok_or("Re-register the projector for authenticated call restoration.")?;
-    Ok(Sha256::digest(pin).into())
-}
-
 pub(crate) async fn interrupt_tracked(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<(CallChanges, String), String> {
-    let mut changes = CallChanges { pin_digest: call_pin_digest(ip).ok(), ..CallChanges::default() };
-    // Use the same settled connection as the interactive remote; a cold
-    // session can otherwise dismiss its first key even after the handshake.
-    let remote = connect_interactive(ip).await?;
+    use sha2::{Digest, Sha256};
+    let (identity, pin) = load_identity_async(ip).await?;
+    let mut changes = CallChanges {
+        pin_digest: pin.as_deref().map(|pin| Sha256::digest(pin).into()),
+        ..CallChanges::default()
+    };
+    // Record the exact pin used to authenticate this settled connection.
+    let remote = settle_interactive(connect_identity(ip, &identity, pin.as_deref()).await?).await?;
     if !remote.is_connected() {
         return Err("Projector connection closed; no commands sent.".into());
     }
@@ -663,17 +666,13 @@ pub(crate) async fn restore_call(ip: Ipv4Addr, changes: CallChanges) -> KeyResul
     // Require the same PIN-bound device. Never restore on an unpinned,
     // forgotten or changed identity, or if the projector is now in standby.
     use sha2::{Digest, Sha256};
-    let (identity, pin) = load_identity(ip)?;
+    let (identity, pin) = load_identity_async(ip).await?;
     let pin = pin.ok_or("Call restoration skipped: projector is not certificate-pinned.")?;
     let digest: [u8; 32] = Sha256::digest(&pin).into();
     if changes.pin_digest != Some(digest) {
         return Err("Call restoration skipped: projector identity changed or was unpinned.".into());
     }
-    let remote = timeout(NETWORK_TIMEOUT, AndroidTvRemote::connect_address_with_pin(
-        SocketAddr::new(IpAddr::V4(ip), 6466), &identity, AndroidTvRemoteClientInfo::default(), Some(&pin)))
-        .await.map_err(|_| "Call restoration connection timed out.")?
-        .map_err(|error| format!("Call restoration connection failed: {error}"))?;
-    let remote = settle_interactive(remote).await?;
+    let remote = settle_interactive(connect_identity(ip, &identity, Some(&pin)).await?).await?;
     if !remote.is_connected() || !remote.powered_on() {
         close(remote).await;
         return Ok("Restoration skipped: projector not confirmed awake.".into());
