@@ -64,7 +64,7 @@ fn preview_bluetooth(candidates: &[bluetooth::Candidate], saved: Option<Mac>) ->
 #[derive(Clone)]
 pub enum Message {
     Toggle, Closed(Id), Settings, Ip(String), WifiMac(String), Broadcast(String), BluetoothMac(String),
-    ToggleCalls, ToggleCallMute, ToggleCallPause, ToggleActiveCallMute, InterruptNow,
+    ToggleCalls, ToggleCallMute, ToggleCallPause, ToggleOutgoingCalls, InterruptNow,
     Section(Section), Discover, Discovered(Result<Vec<Ipv4Addr>, String>), Select(Ipv4Addr),
     Power, PowerDone((bool, Result<String, String>)), Status, Key(Key), KeyDone(u64, Result<String, String>), KeySessionEnded(u64), ProbeBluetooth, Done(Result<String, String>),
     DiscoverBluetooth, BluetoothDiscovered(Result<Vec<bluetooth::Candidate>, String>), SelectBluetooth(Mac),
@@ -310,11 +310,11 @@ impl App {
                 .add(widget::settings::item::builder(self.tr("Mute sound", "Ton stummschalten"))
                     .toggler_maybe(self.draft.call_mute, enabled.then_some(|_| Message::ToggleCallMute))))
             .push(widget::settings::section()
-                .title(self.tr("Active calls", "Laufende Anrufe"))
-                .add(widget::settings::item::builder(self.tr("Mute sound", "Ton stummschalten"))
-                    .toggler_maybe(self.draft.call_mute_active, enabled.then_some(|_| Message::ToggleActiveCallMute))))
-            .push(widget::text::caption(self.tr("Includes outgoing and answered incoming calls. KDE Connect does not report their direction separately.", "Umfasst ausgehende und angenommene Anrufe. KDE Connect unterscheidet die Anrufrichtung nicht.")))
-            .push(widget::text::caption(self.tr("No automatic wake, resume or unmute. Mute requires a known unmuted state. Trusted LAN only.", "Kein automatisches Aufwecken, Fortsetzen oder Aufheben der Stummschaltung. Stummschaltung nur bei bekanntem Tonstatus. Nur vertrauenswürdiges LAN.")))
+                .title(self.tr("Outgoing calls", "Ausgehende Anrufe"))
+                .add(widget::settings::item::builder(self.tr("Use incoming call options", "Optionen für eingehende Anrufe verwenden"))
+                    .toggler_maybe(self.draft.call_outgoing, enabled.then_some(|_| Message::ToggleOutgoingCalls))))
+            .push(widget::text::caption(self.tr("Uses the same pause and mute options. Outgoing calls are inferred from call-in-progress events without a preceding ring.", "Nutzt dieselben Pause- und Stummoptionen. Ausgehende Anrufe werden aus laufenden Anrufen ohne vorheriges Klingeln abgeleitet.")))
+            .push(widget::text::caption(self.tr("Restore after a verified call-end event. Requires KDE Connect INFO journal logging. Playback resume is best effort; never wakes the projector.", "Wiederherstellung nach bestätigtem Anrufende. KDE-Connect-INFO-Journalprotokoll erforderlich. Fortsetzen ohne Erfolgsgarantie; kein Aufwecken.")))
             .push(widget::text::caption(self.tr("View the call monitor and test results in Diag.", "Anrufüberwachung und Testergebnisse unter Diag.")))
             .push(self.settings_action(self.button(self.tr("Test pause and mute", "Pause und Stumm testen"), Message::InterruptNow, available && self.ip().is_ok_and(remote::has_identity))))
     }
@@ -361,6 +361,10 @@ impl App {
             .push(widget::text::caption(self.tr("Monitor", "Überwachung")))
             .push(widget::text::body(if calls.monitor.is_empty() { empty.to_owned() } else { calls.monitor.clone() }))
             .push(widget::text::body(calls.detection_report()))
+            .push(widget::text::caption(self.tr("Call-end monitor", "Anrufende-Überwachung")))
+            .push(widget::text::body(if calls.end_monitor.is_empty() { empty.to_owned() } else { calls.end_monitor.clone() }))
+            .push(widget::text::caption(self.tr("Last restoration", "Letzte Wiederherstellung")))
+            .push(widget::text::body(if calls.last_restoration.is_empty() { empty.to_owned() } else { calls.last_restoration.clone() }))
             .push(widget::text::caption(self.tr("Last automatic interruption", "Letzte automatische Unterbrechung")))
             .push(widget::text::body(if calls.last_interruption.is_empty() { empty.to_owned() } else { calls.last_interruption }))
             .push(self.settings_action(self.button(self.tr("Refresh call diagnostics", "Anrufdiagnose aktualisieren"), Message::Section(Section::Diagnostics), available)))
@@ -551,11 +555,11 @@ impl cosmic::Application for App {
             Message::ToggleCalls => { self.draft.call_enabled = !self.draft.call_enabled; self.persist_settings(false); }
             Message::ToggleCallMute => { self.draft.call_mute = !self.draft.call_mute; self.persist_settings(false); }
             Message::ToggleCallPause => { self.draft.call_pause = !self.draft.call_pause; self.persist_settings(false); }
-            Message::ToggleActiveCallMute => { self.draft.call_mute_active = !self.draft.call_mute_active; self.persist_settings(false); }
+            Message::ToggleOutgoingCalls => { self.draft.call_outgoing = !self.draft.call_outgoing; self.persist_settings(false); }
             Message::InterruptNow => {
                 self.section = Section::Diagnostics;
                 let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
-                return self.operation(remote::interrupt(ip, self.config.call_pause, self.config.call_mute || self.config.call_mute_active));
+                return self.operation(remote::interrupt(ip, self.config.call_pause, self.config.call_mute));
             }
             Message::Discover => return self.discover_network(),
             Message::Power => {
