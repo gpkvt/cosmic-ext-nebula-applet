@@ -4,7 +4,7 @@
 use crate::wol::Mac;
 use serde::Serialize;
 use std::{collections::HashMap, time::Duration};
-use zbus::zvariant::Value;
+use zbus::Variant;
 use tokio::time::{sleep, timeout, Instant};
 use zbus::{Connection, OwnedObjectPath, Proxy, fdo::ObjectManagerProxy};
 
@@ -205,7 +205,7 @@ pub(crate) async fn test_key(connection: &Connection, path: &str, mac: Mac, powe
     } else { false };
     let result = async {
         for (index, payload) in payloads.into_iter().enumerate() {
-            let options: HashMap<&str, Value<'_>> = HashMap::from([("type", Value::from(mode.write_type()))]);
+            let options: HashMap<&str, Variant<'_>> = HashMap::from([("type", Variant::from(mode.write_type()))]);
             timeout(Duration::from_secs(4), characteristic.call::<_, _, ()>("WriteValue", &(payload, options))).await
                 .map_err(|_| format!("GATT write {} timed out; outcome unknown, no retry.", index + 1))?
                 .map_err(|e| format!("GATT write {} failed; outcome may be unknown, no retry: {e}", index + 1))?;

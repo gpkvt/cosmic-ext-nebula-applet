@@ -1,7 +1,7 @@
 //! BlueZ system D-Bus integration. No proprietary GATT writes are guessed.
 use crate::wol::Mac;
 use std::{collections::HashMap, time::Duration};
-use zbus::zvariant::Value;
+use zbus::Variant;
 use futures_util::{stream, StreamExt};
 use tokio::time::{sleep, timeout};
 use zbus::{Connection, Proxy, fdo::ObjectManagerProxy};
@@ -145,8 +145,8 @@ impl WakeSession {
             };
             let adapter = Proxy::new(&connection, "org.bluez", adapter_path.as_str(), "org.bluez.Adapter1").await.map_err(|e| e.to_string())?;
             let address = mac.to_string();
-            let filter: HashMap<&str, Value<'_>> = HashMap::from([
-                ("Pattern", Value::from(address.as_str())), ("Transport", Value::from("auto"))
+            let filter: HashMap<&str, Variant<'_>> = HashMap::from([
+                ("Pattern", Variant::from(address.as_str())), ("Transport", Variant::from("auto"))
             ]);
             timeout(Duration::from_secs(4), adapter.call::<_, _, ()>("SetDiscoveryFilter", &(filter,))).await
                 .map_err(|_| "Saved-address refresh filter timed out.")?.map_err(|e| format!("Saved-address refresh filter failed: {e}"))?;
