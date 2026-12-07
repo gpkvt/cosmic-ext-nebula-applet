@@ -1,6 +1,6 @@
 //! Opt-in call notification adapter for cosmic-ext-connect-applet.
 //! KDE Connect does not publish a public telephony signal in the inspected
-//! implementation. Only its incoming-call desktop notification is consumed.
+//! implementation. Its ringing and optional active-call notifications are consumed.
 use crate::{config::{Config, local_ip}, remote};
 use futures_util::TryStreamExt;
 use std::{collections::HashMap, net::Ipv4Addr, sync::Mutex, time::{Duration, Instant}};
@@ -13,6 +13,8 @@ pub struct Diagnostics {
     pub monitor: String,
     pub notifications: u64,
     pub incoming: u64,
+    pub active: u64,
+    pub active_detected: u64,
     pub detected: u64,
     pub rejected: u64,
     pub duplicates: u64,
@@ -24,22 +26,28 @@ pub struct Diagnostics {
 impl Diagnostics {
     const fn new() -> Self {
         Self {
-            monitor: String::new(), notifications: 0, incoming: 0, detected: 0,
+            monitor: String::new(), notifications: 0, incoming: 0, active: 0, active_detected: 0, detected: 0,
             rejected: 0, duplicates: 0, last_detection: String::new(),
             last_interruption: String::new(), last_candidate: None, last_verified: None,
         }
     }
 
-    fn candidate(&mut self) {
-        self.incoming = self.incoming.saturating_add(1);
+    fn candidate(&mut self, event: CallEvent) {
+        match event {
+            CallEvent::Ringing => self.incoming = self.incoming.saturating_add(1),
+            CallEvent::Active => self.active = self.active.saturating_add(1),
+        }
         self.last_candidate = Some(Instant::now());
-        self.last_detection = "Incoming-call notification matched; verifying sender.".into();
+        self.last_detection = format!("{} notification matched; verifying sender.", event.label());
     }
 
-    fn verified(&mut self) {
-        self.detected = self.detected.saturating_add(1);
+    fn verified(&mut self, event: CallEvent) {
+        match event {
+            CallEvent::Ringing => self.detected = self.detected.saturating_add(1),
+            CallEvent::Active => self.active_detected = self.active_detected.saturating_add(1),
+        }
         self.last_verified = Some(Instant::now());
-        self.last_detection = "Incoming call detected and sender verified.".into();
+        self.last_detection = format!("{} detected and sender verified.", event.label());
     }
 
     fn reject(&mut self, reason: &str) {
@@ -50,10 +58,10 @@ impl Diagnostics {
     pub fn detection_report(&self) -> String {
         let age = |when: Option<Instant>| when.map(|time| format!("{} s ago", time.elapsed().as_secs()))
             .unwrap_or_else(|| "never".into());
-        format!("KDE Connect notifications: {}\nIncoming-call matches: {} (last: {})\nVerified incoming calls: {} (last: {})\nRejected: {} · Duplicates: {}\n{}",
-            self.notifications, self.incoming, age(self.last_candidate), self.detected,
-            age(self.last_verified), self.rejected, self.duplicates,
-            if self.last_detection.is_empty() { "No incoming call detected since applet start." } else { &self.last_detection })
+        format!("KDE Connect notifications: {}\nIncoming-call matches: {} · Verified: {}\nActive-call matches: {} · Verified: {}\nLast match: {} · Last verified: {}\nRejected: {} · Duplicates: {}\n{}",
+            self.notifications, self.incoming, self.detected, self.active, self.active_detected,
+            age(self.last_candidate), age(self.last_verified), self.rejected, self.duplicates,
+            if self.last_detection.is_empty() { "No call detected since applet start." } else { &self.last_detection })
     }
 }
 static DIAGNOSTICS: Mutex<Diagnostics> = Mutex::new(Diagnostics::new());
@@ -81,18 +89,39 @@ const CREDENTIAL_TTL: Duration = Duration::from_secs(30);
 const CREDENTIAL_LIMIT: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Options { ip: Ipv4Addr, pause: bool, mute: bool }
+struct Options { ip: Ipv4Addr, pause: bool, mute: bool, mute_active: bool }
 
 impl Options {
     fn load() -> Option<Self> {
         let config = Config::load().ok()?;
-        if !config.call_enabled || !(config.call_pause || config.call_mute) { return None; }
-        Some(Self { ip: local_ip(&config.ip).ok()?, pause: config.call_pause, mute: config.call_mute })
+        if !config.call_enabled || !(config.call_pause || config.call_mute || config.call_mute_active) { return None; }
+        Some(Self { ip: local_ip(&config.ip).ok()?, pause: config.call_pause, mute: config.call_mute, mute_active: config.call_mute_active })
     }
 }
 
-fn incoming(app: &str, summary: &str) -> bool {
-    app == "KDE Connect" && summary.starts_with("📞 Incoming call from ")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallEvent { Ringing, Active }
+
+impl CallEvent {
+    fn label(self) -> &'static str {
+        match self { Self::Ringing => "Incoming call", Self::Active => "Active call" }
+    }
+}
+
+fn classify(app: &str, summary: &str) -> Option<CallEvent> {
+    if app != "KDE Connect" { return None; }
+    if summary.starts_with("📞 Incoming call from ") { Some(CallEvent::Ringing) }
+    else if summary.starts_with("📞 Call in progress with ") { Some(CallEvent::Active) }
+    else { None }
+}
+
+fn actions(options: Options, event: CallEvent) -> (bool, bool) {
+    match event {
+        CallEvent::Ringing => (options.pause, options.mute),
+        // The talking event carries no direction. Never pause playback
+        // based on this event; only the separately enabled mute option.
+        CallEvent::Active => (false, options.mute_active),
+    }
 }
 
 async fn process_id(connection: &Connection, name: &str) -> Option<u32> {
@@ -148,10 +177,10 @@ impl VerifiedSenders {
     }
 }
 
-fn is_incoming_notification(message: &zbus::Message) -> Result<bool, ()> {
+fn call_notification(message: &zbus::Message) -> Result<Option<CallEvent>, ()> {
     type Notify<'a> = (&'a str, u32, &'a str, &'a str, &'a str, Vec<&'a str>, HashMap<&'a str, Variant<'a>>, i32);
     message.body().deserialize::<Notify<'_>>()
-        .map(|(app, _, _, summary, _, _, _, _)| incoming(app, summary))
+        .map(|(app, _, _, summary, _, _, _, _)| classify(app, summary))
         .map_err(|_| ())
 }
 
@@ -174,11 +203,12 @@ async fn run(options: Options) -> Result<(), String> {
     senders.set_service(service_identity(&verifier).await);
     let mut stream = monitor_stream(monitor).await?;
     set_monitor(if senders.service.is_some() {
-        "Listening for KDE Connect incoming calls; service identified."
+        "Listening for KDE Connect calls; service identified."
     } else {
-        "Listening for KDE Connect incoming calls; service not currently registered."
+        "Listening for KDE Connect calls; service not currently registered."
     });
-    let mut last_attempt: Option<Instant> = None;
+    let mut last_pause: Option<Instant> = None;
+    let mut last_mute: Option<Instant> = None;
     let mut action: Option<tokio::task::JoinHandle<()>> = None;
     let outcome = loop {
         if Options::load() != Some(options) { break Ok(()); }
@@ -189,9 +219,9 @@ async fn run(options: Options) -> Result<(), String> {
                 let current = service_identity(&verifier).await;
                 senders.set_service(current);
                 set_monitor(if senders.service.is_some() {
-                    "Listening for KDE Connect incoming calls; service identified."
+                    "Listening for KDE Connect calls; service identified."
                 } else {
-                    "Listening for KDE Connect incoming calls; service not currently registered."
+                    "Listening for KDE Connect calls; service not currently registered."
                 });
                 continue;
             }
@@ -216,17 +246,18 @@ async fn run(options: Options) -> Result<(), String> {
         update(|state| state.notifications = state.notifications.saturating_add(1));
         // Inspect only the first four fields semantically. Do not retain or
         // log the body, notification hints, actions, or any caller data.
-        let is_call = match is_incoming_notification(&message) {
-            Ok(is_call) => is_call,
+        let event = match call_notification(&message) {
+            Ok(event) => event,
             Err(()) => {
                 update(|state| state.last_detection = "KDE Connect notification received, but Notify arguments could not be decoded.".into());
-                false
+                None
             }
         };
-        if !is_call || Options::load() != Some(options) { continue; }
-        update(Diagnostics::candidate);
+        let Some(event) = event else { continue; };
+        if Options::load() != Some(options) { continue; }
+        update(|state| state.candidate(event));
         let Some(sender) = header.sender() else {
-            update(|state| state.reject("Incoming-call match rejected: missing sender."));
+            update(|state| state.reject("Call match rejected: missing sender."));
             continue;
         };
         // Query the short-lived sender FIRST rather than spending its
@@ -237,28 +268,43 @@ async fn run(options: Options) -> Result<(), String> {
         senders.remember(sender.as_str(), pid);
         if !senders.verified(sender.as_str()) {
             update(|state| state.reject(if senders.service.is_none() {
-                "Incoming-call match rejected: KDE Connect service unavailable."
+                "Call match rejected: KDE Connect service unavailable."
             } else {
-                "Incoming-call match rejected: notification sender could not be authenticated (possibly disconnected)."
+                "Call match rejected: notification sender could not be authenticated (possibly disconnected)."
             }));
             continue;
         }
-        update(Diagnostics::verified);
+        update(|state| state.verified(event));
         if Options::load() != Some(options) {
             set_interruption("Skipped: call settings changed.");
             continue;
         }
-        if last_attempt.is_some_and(|last| last.elapsed() < Duration::from_secs(10))
-            || action.as_ref().is_some_and(|task| !task.is_finished()) {
+        let (pause, mute) = actions(options, event);
+        if !pause && !mute {
+            update(|state| state.last_detection = format!("{} verified; no action enabled for this event.", event.label()));
+            continue;
+        }
+        // Deduplicate each action separately, so a preceding pause-only
+        // ringing event does not consume the active-call mute allowance.
+        let pause = pause && !last_pause.is_some_and(|last| last.elapsed() < Duration::from_secs(10));
+        let mute = mute && !last_mute.is_some_and(|last| last.elapsed() < Duration::from_secs(10));
+        if !pause && !mute {
             update(|state| state.duplicates = state.duplicates.saturating_add(1));
             continue;
         }
-        last_attempt = Some(Instant::now());
+        if action.as_ref().is_some_and(|task| !task.is_finished()) {
+            // Complete the previous bounded operation before acting on a
+            // distinct, enabled action. Never run two mute toggles in parallel.
+            if let Some(task) = action.take() { let _ = task.await; }
+            if Options::load() != Some(options) { continue; }
+        }
+        if pause { last_pause = Some(Instant::now()); }
+        if mute { last_mute = Some(Instant::now()); }
         if !remote::has_identity(options.ip) {
             set_interruption("Skipped: projector is not registered.");
             continue;
         }
-        set_interruption("Incoming call detected; checking projector.");
+        set_interruption(format!("{} detected; checking projector.", event.label()));
         // Keep listening while the bounded hardware action runs, including
         // while a cold connection is being established.
         action = Some(tokio::spawn(async move {
@@ -266,10 +312,10 @@ async fn run(options: Options) -> Result<(), String> {
                 set_interruption("Skipped: call settings changed.");
                 return;
             }
-            let outcome = remote::interrupt(options.ip, options.pause, options.mute).await;
+            let outcome = remote::interrupt(options.ip, pause, mute).await;
             set_interruption(match outcome {
-                Ok(report) => report,
-                Err(error) => format!("Interruption failed: {error}"),
+                Ok(report) => format!("{}: {report}", event.label()),
+                Err(error) => format!("{}: interruption failed: {error}", event.label()),
             });
         }));
     };
@@ -306,12 +352,22 @@ pub fn start() {
 mod tests {
     use super::*;
     #[test]
-    fn only_incoming_calls_trigger() {
-        assert!(incoming("KDE Connect", "📞 Incoming call from Example"));
-        assert!(!incoming("KDE Connect", "📞 Call in progress with Example"));
-        assert!(!incoming("KDE Connect", "📵 Missed call from Example"));
-        assert!(!incoming("Other", "📞 Incoming call from Example"));
-        assert!(!incoming("KDE Connect", "SMS from Example"));
+    fn only_documented_call_notifications_are_classified() {
+        assert_eq!(classify("KDE Connect", "📞 Incoming call from Example"), Some(CallEvent::Ringing));
+        assert_eq!(classify("KDE Connect", "📞 Call in progress with Example"), Some(CallEvent::Active));
+        assert_eq!(classify("KDE Connect", "📵 Missed call from Example"), None);
+        assert_eq!(classify("Other", "📞 Incoming call from Example"), None);
+        assert_eq!(classify("KDE Connect", "SMS from Example"), None);
+    }
+
+    #[test]
+    fn active_calls_only_mute_when_explicitly_enabled() {
+        let options = Options { ip: Ipv4Addr::new(192, 168, 1, 20), pause: true, mute: true, mute_active: false };
+        assert_eq!(actions(options, CallEvent::Ringing), (true, true));
+        assert_eq!(actions(options, CallEvent::Active), (false, false));
+        let enabled = Options { mute_active: true, ..options };
+        assert_eq!(actions(enabled, CallEvent::Active), (false, true));
+        assert_eq!(actions(Options { pause: false, mute: false, ..enabled }, CallEvent::Active), (false, true));
     }
     #[test]
     fn decodes_actual_notify_signature_without_retaining_caller_data() {
@@ -320,10 +376,10 @@ mod tests {
             .interface("org.freedesktop.Notifications")
             .destination("org.freedesktop.Notifications")
             .build(&("KDE Connect", 0u32, "call-start-symbolic", "📞 Incoming call from Example", "Device: Example", Vec::<&str>::new(), hints, 10_000i32)).unwrap();
-        assert_eq!(is_incoming_notification(&notification), Ok(true));
+        assert_eq!(call_notification(&notification), Ok(Some(CallEvent::Ringing)));
         let malformed = zbus::Message::method_call("/org/freedesktop/Notifications", "Notify")
             .build(&("KDE Connect",)).unwrap();
-        assert_eq!(is_incoming_notification(&malformed), Err(()));
+        assert_eq!(call_notification(&malformed), Err(()));
     }
 
     #[tokio::test]
@@ -379,7 +435,7 @@ mod tests {
             }
         }).await.expect("monitor did not receive Notify");
         drop(client);
-        assert_eq!(is_incoming_notification(&message), Ok(true));
+        assert_eq!(call_notification(&message), Ok(Some(CallEvent::Ringing)));
         assert_eq!(message.header().sender().unwrap().as_str(), client_name);
         senders.set_service(service_identity(&verifier).await);
         assert!(senders.verified(&client_name));
@@ -405,16 +461,19 @@ mod tests {
     #[test]
     fn diagnostics_distinguish_candidate_verified_and_action_outcome() {
         let mut state = Diagnostics::new();
-        assert!(state.detection_report().contains("No incoming call detected"));
-        state.candidate();
+        assert!(state.detection_report().contains("No call detected"));
+        state.candidate(CallEvent::Ringing);
         state.reject("Sender unavailable.");
         assert_eq!((state.incoming, state.detected, state.rejected), (1, 0, 1));
-        state.candidate();
-        state.verified();
+        state.candidate(CallEvent::Ringing);
+        state.verified(CallEvent::Ringing);
         state.last_interruption = "Mute skipped.".into();
         state.monitor = "Reconnecting.".into();
         assert_eq!((state.incoming, state.detected, state.rejected), (2, 1, 1));
-        assert!(state.detection_report().contains("Verified incoming calls: 1"));
+        assert!(state.detection_report().contains("Incoming-call matches: 2 · Verified: 1"));
+        state.candidate(CallEvent::Active);
+        state.verified(CallEvent::Active);
+        assert_eq!((state.active, state.active_detected), (1, 1));
         assert_eq!(state.last_interruption, "Mute skipped.");
     }
 }

@@ -19,11 +19,12 @@ pub struct Config {
     pub call_enabled: bool,
     pub call_mute: bool,
     pub call_pause: bool,
+    pub call_mute_active: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { ip: String::new(), wifi_mac: String::new(), broadcast: "255.255.255.255".into(), bluetooth_mac: String::new(), call_enabled: false, call_mute: true, call_pause: true }
+        Self { ip: String::new(), wifi_mac: String::new(), broadcast: "255.255.255.255".into(), bluetooth_mac: String::new(), call_enabled: false, call_mute: true, call_pause: true, call_mute_active: false }
     }
 }
 
@@ -84,8 +85,8 @@ impl Config {
         let bluetooth_mac = if self.bluetooth_mac.trim().is_empty() { String::new() } else { Mac::parse(&self.bluetooth_mac)?.to_string() };
         let broadcast = parse_destination(&self.broadcast)?.to_string();
         if self.call_enabled && ip.is_empty() { return Err("Call interruption needs a saved projector IP address.".into()); }
-        if self.call_enabled && !self.call_pause && !self.call_mute { return Err("Select pause, mute, or both for call interruption.".into()); }
-        Ok(Self { ip, wifi_mac, broadcast, bluetooth_mac, call_enabled: self.call_enabled, call_mute: self.call_mute, call_pause: self.call_pause })
+        if self.call_enabled && !self.call_pause && !self.call_mute && !self.call_mute_active { return Err("Select at least one call interruption action.".into()); }
+        Ok(Self { ip, wifi_mac, broadcast, bluetooth_mac, call_enabled: self.call_enabled, call_mute: self.call_mute, call_pause: self.call_pause, call_mute_active: self.call_mute_active })
     }
 
     pub fn path() -> Result<PathBuf, String> {
@@ -164,9 +165,23 @@ mod tests {
     #[test]
     fn desktop_integration_is_opt_in() {
         let config: Config = serde_json::from_str(r#"{}"#).unwrap();
-        assert!(!config.call_enabled && config.call_mute && config.call_pause);
+        assert!(!config.call_enabled && config.call_mute && config.call_pause && !config.call_mute_active);
         assert!(Config { call_enabled: true, ..config }.validated().is_err());
     }
+    #[test]
+    fn active_call_mute_is_independently_opt_in_and_persisted() {
+        let config = Config {
+            ip: "192.168.1.20".into(), call_enabled: true,
+            call_pause: false, call_mute: false, call_mute_active: true,
+            ..Config::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app/config.json");
+        assert_eq!(config.save_to(&path).unwrap(), config);
+        assert_eq!(Config::load_from(&path).unwrap(), config);
+        assert!(Config { call_mute_active: false, ..config }.validated().is_err());
+    }
+
     #[test]
     fn malformed_settings_are_not_silently_discarded() {
         let dir = tempfile::tempdir().unwrap();
@@ -186,7 +201,7 @@ mod tests {
             wifi_mac: "02:12:34:56:78:9a".into(),
             broadcast: "192.168.1.255".into(),
             bluetooth_mac: "aa:bb:cc:dd:ee:ff".into(),
-            call_enabled: true, call_pause: false, call_mute: true,
+            call_enabled: true, call_pause: false, call_mute: true, call_mute_active: true,
         };
         let persisted = config.save_to(&path).unwrap();
         assert_eq!(Config::load_from(&path).unwrap(), persisted);
