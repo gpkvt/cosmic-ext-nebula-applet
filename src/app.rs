@@ -333,7 +333,7 @@ impl App {
     }
 
     fn diagnostics_view(&self, available: bool) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
-        let call_status = cosmic_ext_nebula_applet::calls::status();
+        let calls = cosmic_ext_nebula_applet::calls::diagnostics();
         let empty = self.tr("No report yet.", "Noch kein Bericht.");
         widget::Column::new().spacing(12).width(Length::Fill)
             .push(widget::text::heading(self.tr("Diagnostics", "Diagnose")))
@@ -350,8 +350,13 @@ impl App {
             .push(widget::text::caption(self.tr("Last key delivery failure", "Letzter Tastenübertragungsfehler")))
             .push(widget::text::body(self.last_key_failure.as_deref().unwrap_or(empty)))
             .push(widget::divider::horizontal::default())
-            .push(widget::text::heading(self.tr("Call monitor", "Anrufüberwachung")))
-            .push(widget::text::body(if call_status.is_empty() { empty.to_owned() } else { call_status }))
+            .push(widget::text::heading(self.tr("Call detection", "Anruferkennung")))
+            .push(widget::text::caption(self.tr("Monitor", "Überwachung")))
+            .push(widget::text::body(if calls.monitor.is_empty() { empty.to_owned() } else { calls.monitor.clone() }))
+            .push(widget::text::body(calls.detection_report()))
+            .push(widget::text::caption(self.tr("Last automatic interruption", "Letzte automatische Unterbrechung")))
+            .push(widget::text::body(if calls.last_interruption.is_empty() { empty.to_owned() } else { calls.last_interruption }))
+            .push(self.settings_action(self.button(self.tr("Refresh call diagnostics", "Anrufdiagnose aktualisieren"), Message::Section(Section::Diagnostics), available)))
             .push(widget::divider::horizontal::default())
             .push(widget::text::heading(self.tr("Bluetooth diagnostics", "Bluetooth-Diagnose")))
             .push(self.settings_action(self.button(self.tr("Connect & inspect Nebula BLE", "Nebula-BLE verbinden & prüfen"), Message::ProbeBluetooth, available && Mac::parse(&self.config.bluetooth_mac).is_ok())))

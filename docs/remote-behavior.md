@@ -172,9 +172,9 @@ The normal applet wake transport is unchanged.
 
 ## Call interruption
 
-The existing COSMIC Connect KDE Connect service does not publish a public telephony signal; it sends a desktop notification on ringing. The applet uses a filtered session D-Bus notification monitor, verifies the sender's Unix process ID against the KDE Connect service and matches its incoming-call notification prefix.
+The existing COSMIC Connect KDE Connect service does not publish a public telephony signal; it sends a desktop notification on ringing. The applet uses a filtered session D-Bus notification monitor and matches its incoming-call notification prefix. The notification client opens a short-lived connection; the monitor observes unique-name registration signals and caches only names whose Unix process ID matches the current KDE Connect service. A direct sender lookup and fresh service-owner verification are performed for each matching call. The bounded in-memory cache expires after 30 seconds and is cleared when the service identity changes. Unverified notifications never trigger commands.
 
-The adapter ignores talking, missed-call and SMS notifications and suppresses duplicate attempts for ten seconds. No caller details are retained or logged.
+The adapter ignores talking, missed-call and SMS notifications and suppresses duplicate attempts for ten seconds or while a prior interruption is running. Monitoring continues during bounded hardware actions. No caller details are retained or logged. Diag separates monitor health, received notifications, matching and verified calls, rejected and duplicate matches, last detection age, and last automatic projector result. These reports survive monitor reconnections but not applet restart.
 
 | Action | Key or condition |
 | --- | --- |
@@ -182,7 +182,7 @@ The adapter ignores talking, missed-call and SMS notifications and suppresses du
 | Mute | Send a single mute key only if the projector reports power on and known unmuted sound |
 | Unknown volume | Wait up to three seconds for a late initial report, then skip mute if still unknown |
 
-No application-level execution acknowledgement is available. If session-bus monitoring is denied, sender verification fails or the notification format changes, automatic triggering does not work. The manual command remains available. Do not weaken bus security policy to enable it.
+The interruption uses the same interactive connection readiness delay as normal keys. Pause has no application-level execution acknowledgement; mute additionally waits up to three seconds for a reported muted state. If session-bus monitoring is denied, sender verification fails or the notification format changes, automatic triggering does not work. The manual command remains available. Do not weaken bus security policy to enable it.
 
 ## Native layout and key mapping
 

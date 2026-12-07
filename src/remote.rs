@@ -569,32 +569,64 @@ async fn wait_for_mute_state(
 /// Explicit, generic media pause; mute only when current volume is known to be
 /// unmuted. Do not send power, play or toggle-playback keys.
 pub async fn interrupt(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<String, String> {
-    let remote = connect_remote(ip, false).await?;
+    // Use the same settled connection as the interactive remote; a cold
+    // session can otherwise dismiss its first key even after the handshake.
+    let remote = connect_interactive(ip).await?;
+    if !remote.is_connected() {
+        return Err("Projector connection closed; no commands sent.".into());
+    }
     if !remote.powered_on() {
         close(remote).await;
         return Ok("Projector reports standby; no commands sent.".into());
     }
     let mut report = Vec::new();
     if pause {
-        match timeout(Duration::from_secs(3), remote.press_key(Key::Pause.code())).await {
-            Ok(Ok(())) => report.push("Pause key sent; playback outcome unknown."),
-            _ => report.push("Pause key failed or timed out; not retried."),
+        if remote.is_connected() && remote.powered_on() {
+            match timeout(Duration::from_secs(6), remote.press_key(Key::Pause.code())).await {
+                Ok(Ok(())) => report.push("Pause key sent; playback outcome unknown.".to_owned()),
+                Ok(Err(error)) => report.push(format!("Pause failed: {error}; not retried.")),
+                Err(_) => report.push("Pause timed out; outcome unknown, not retried.".into()),
+            }
+        } else {
+            report.push("Pause skipped: projector is not confirmed awake.".into());
         }
     }
-    if mute && remote.powered_on() {
-        let mut events = remote.subscribe();
-        let muted = wait_for_mute_state(&mut events, || remote.volume().map(|volume| volume.muted)).await;
-        // Recheck the latest observed state before sending a toggle.
-        let current = if muted.is_some() && remote.is_connected() && remote.powered_on() {
-            remote.volume().map(|volume| volume.muted)
-        } else { None };
-        match current {
-            Some(false) => match timeout(Duration::from_secs(3), remote.press_key(Key::Mute.code())).await {
-                Ok(Ok(())) => report.push("Mute key sent; sound outcome not confirmed."),
-                _ => report.push("Mute key failed or timed out; not retried."),
-            },
-            Some(true) => report.push("Already muted; no mute key sent."),
-            None => report.push("Mute state unknown; no toggle sent."),
+    if mute {
+        if !remote.is_connected() || !remote.powered_on() {
+            report.push("Mute skipped: projector is not confirmed awake.".into());
+        } else {
+            let mut events = remote.subscribe();
+            let muted = wait_for_mute_state(&mut events, || remote.volume().map(|volume| volume.muted)).await;
+            // Recheck the latest observed state before sending a toggle.
+            let current = if muted.is_some() && remote.is_connected() && remote.powered_on() {
+                remote.volume().map(|volume| volume.muted)
+            } else { None };
+            match current {
+                Some(false) => match timeout(Duration::from_secs(6), remote.press_key(Key::Mute.code())).await {
+                    Ok(Ok(())) => {
+                        let confirmed = timeout(Duration::from_secs(3), async {
+                            loop {
+                                if !remote.is_connected() || !remote.powered_on() { break false; }
+                                if remote.volume().is_some_and(|volume| volume.muted) { break true; }
+                                match events.recv().await {
+                                    Ok(AndroidTvRemoteEvent::Disconnected { .. } | AndroidTvRemoteEvent::PowerChanged { powered_on: false })
+                                    | Err(tokio::sync::broadcast::error::RecvError::Closed) => break false,
+                                    _ => {}
+                                }
+                            }
+                        }).await.unwrap_or(false);
+                        report.push(if confirmed {
+                            "Mute key sent; projector reports muted.".into()
+                        } else {
+                            "Mute key sent; sound outcome not confirmed.".into()
+                        });
+                    }
+                    Ok(Err(error)) => report.push(format!("Mute failed: {error}; not retried.")),
+                    Err(_) => report.push("Mute timed out; outcome unknown, not retried.".into()),
+                },
+                Some(true) => report.push("Already muted; no mute key sent.".into()),
+                None => report.push("Mute skipped: mute state unavailable or projector disconnected.".into()),
+            }
         }
     }
     close(remote).await;

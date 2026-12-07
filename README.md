@@ -137,7 +137,17 @@ The optional integration uses local incoming-call notifications from the [COSMIC
 3. Select **Pause playback**, **Mute sound**, or both.
 4. Use **Test pause and mute** to test the saved options without a phone call.
 
-After an incoming test call, open **Settings → Diag** to see the last detection and interruption outcome.
+After an incoming test call, open **Settings → Diag → Call detection** and select **Refresh call diagnostics**.
+
+| Diagnostic | Meaning |
+| --- | --- |
+| KDE Connect notifications | The local notification monitor is receiving messages |
+| Incoming-call matches | A notification matched the ringing-call format |
+| Verified incoming calls | Sender credentials matched the KDE Connect service |
+| Rejected / duplicates | A matching event was rejected or suppressed |
+| Last automatic interruption | Connection, pause and mute results, independent of detection |
+
+Counts and last-detection ages are kept in memory until the applet restarts. A monitor restart or unrelated operation does not clear them. If a call is matched but rejected, no projector commands are sent. The manual test in Calls checks the projector separately.
 
 **Important limitations:**
 
@@ -203,7 +213,7 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/cosmic-ext-nebula-applet/
 make check
 ```
 
-This runs the installation restart-helper tests and locked Rust workspace checks and tests. Real hardware tests are separate; CI never contacts a projector.
+This runs the installation restart-helper tests and locked Rust workspace checks and tests, including a private D-Bus monitor test (requires the distribution's `dbus-daemon`). Real hardware tests are separate; CI never contacts a projector.
 
 Cargo fetches the build dependencies. The Android TV protocol module is [vendored](vendor/android-tv-remote/README.md) at a documented upstream revision; the lockfile is committed.
 

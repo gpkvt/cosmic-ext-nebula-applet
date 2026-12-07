@@ -22,7 +22,7 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake pkgconf libexpat1-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libwayland-dev libudev-dev libdbus-1-dev libgbm-dev libclang-dev
+          sudo apt-get install -y dbus-daemon cmake pkgconf libexpat1-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev libwayland-dev libudev-dev libdbus-1-dev libgbm-dev libclang-dev
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
