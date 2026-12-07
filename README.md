@@ -58,7 +58,7 @@ Then add **Nebula Remote** under **COSMIC Settings → Desktop → Panel → App
 | `make restart` | Request a restart of the installed applet |
 | `make uninstall` | Remove installed files; preserve saved configuration |
 
-Only file installation needs sudo. Restart requests affect running Nebula applets owned by the invoking desktop user; COSMIC's panel supervisor relaunches them. The panel itself is not restarted, and no standalone applet is launched. Staged installs with `DESTDIR` never restart live processes.
+Only file installation needs sudo. Restart requests affect running Nebula applets owned by the invoking desktop user; COSMIC's panel supervisor relaunches them. The panel itself is not restarted, and no standalone applet is launched. Only one applet instance per user is allowed: a second no-argument launch exits before starting the UI or call monitor. The applet holds a nonblocking OS file lock in the private `XDG_RUNTIME_DIR` throughout its lifetime; crashes and normal exits release the lock automatically. If this directory is unavailable or locking fails, applet startup stops. Remove duplicate panel entries if COSMIC repeatedly attempts to launch them. Standalone command-line commands remain available. Staged installs with `DESTDIR` never restart live processes.
 
 ## First-time setup
 

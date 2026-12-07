@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject duplicate applet instances before starting the UI or call monitor. Use a standard-library nonblocking file lock in the private user runtime directory, released automatically on process exit; keep CLI commands independent. Add isolated locking and restart regression tests.
+
 - Use the existing interactive readiness window for fresh power connections, avoid unnecessary duplicate handshakes, and allow one connection-only retry before manual Power sends any key. Keep a selected standby action from falling through to wake and preserve actual POWER send failures in Diag. Existing standby retry limits and timer confirmation rules remain unchanged.
 
 - Add a recognizable arrow-entering-circle source icon to the Input button while retaining its text label, tooltip and existing navigation-row geometry. Render Back, Home and Input with a shared native 16px symbolic-icon size and 15px labels.
