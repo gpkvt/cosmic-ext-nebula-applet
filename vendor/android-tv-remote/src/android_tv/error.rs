@@ -27,6 +27,9 @@ pub enum AndroidTvError {
     #[error("Android TV connection closed before accepting the key; no key sent")]
     KeyNotSent,
 
+    #[error("Android TV reported state changed before key transmission; no key sent")]
+    StateChanged,
+
     #[error("Android TV connection closed")]
     ConnectionClosed,
 

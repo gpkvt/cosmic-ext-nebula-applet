@@ -110,12 +110,24 @@ impl RemoteSession {
         key_code: AndroidTvKeyCode,
         action: AndroidTvKeyAction,
     ) -> Result<(), AndroidTvError> {
+        self.send_guarded_key(key_code, action, None, None).await
+    }
+
+    pub async fn send_guarded_key(
+        &self,
+        key_code: AndroidTvKeyCode,
+        action: AndroidTvKeyAction,
+        expected_power: Option<bool>,
+        expected_mute: Option<bool>,
+    ) -> Result<(), AndroidTvError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         let started = Arc::new(AtomicBool::new(false));
         self.commands
             .send(RemoteCommand::Key {
                 key_code,
                 action,
+                expected_power,
+                expected_mute,
                 started: started.clone(),
                 reply: reply_tx,
             })
@@ -292,6 +304,8 @@ enum RemoteCommand {
     Key {
         key_code: AndroidTvKeyCode,
         action: AndroidTvKeyAction,
+        expected_power: Option<bool>,
+        expected_mute: Option<bool>,
         started: Arc<AtomicBool>,
         reply: oneshot::Sender<Result<(), AndroidTvError>>,
     },
@@ -329,10 +343,19 @@ where
                     return Ok(());
                 };
                 match command {
-                    RemoteCommand::Key { key_code, action, started, reply } => {
+                    RemoteCommand::Key { key_code, action, expected_power, expected_mute, started, reply } => {
                         // A timed-out/cancelled caller must not trigger a late,
                         // previously unstarted key write.
                         if reply.is_closed() { continue; }
+                        // Buffered state reports are processed before queued
+                        // writes. Recheck the guard here, at the transport
+                        // boundary, rather than relying on an earlier snapshot.
+                        if expected_power.is_some_and(|expected| *power.borrow() != expected)
+                            || expected_mute.is_some_and(|expected|
+                                volume.borrow().as_ref().map(|state| state.muted) != Some(expected)) {
+                            let _ = reply.send(Err(AndroidTvError::StateChanged));
+                            continue;
+                        }
                         started.store(true, Ordering::Release);
                         let result = write_remote(
                             &mut writer,
@@ -701,6 +724,8 @@ mod tests {
         assert!(commands.try_send(RemoteCommand::Key {
             key_code: AndroidTvKeyCode::HOME,
             action: AndroidTvKeyAction::Press,
+            expected_power: None,
+            expected_mute: None,
             started: started.clone(),
             reply,
         }).is_ok());
@@ -732,6 +757,8 @@ mod tests {
         assert!(commands.try_send(RemoteCommand::Key {
             key_code: AndroidTvKeyCode::HOME,
             action: AndroidTvKeyAction::Press,
+            expected_power: None,
+            expected_mute: None,
             started: started.clone(),
             reply,
         }).is_ok());
@@ -745,6 +772,79 @@ mod tests {
         assert!(result.await.unwrap().is_ok());
         // The actor closes after the queue is drained; no dummy or duplicate key.
         assert!(server_reader.read_frame().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn buffered_power_change_rejects_guarded_key_without_writing() {
+        for (initial, changed, key) in [
+            (true, false, AndroidTvKeyCode::POWER),
+            (false, true, AndroidTvKeyCode::BACK),
+        ] {
+            let (client, server) = tokio::io::duplex(1024);
+            let (reader, writer) = tokio::io::split(client);
+            let (server_reader, server_writer) = tokio::io::split(server);
+            let mut server_reader = FramedReader::new(server_reader);
+            let mut server_writer = FramedWriter::new(server_writer);
+            send(&mut server_writer, RemoteMessage {
+                start: Some(RemoteStart { powered_on: changed }),
+                ..RemoteMessage::default()
+            }).await;
+            let (commands, receiver) = mpsc::channel(1);
+            let (events, _) = broadcast::channel(1);
+            let (power, _) = watch::channel(initial);
+            let (volume, _) = watch::channel(None);
+            let (reply, result) = oneshot::channel();
+            let started = Arc::new(AtomicBool::new(false));
+            assert!(commands.try_send(RemoteCommand::Key {
+                key_code: key,
+                action: AndroidTvKeyAction::Press,
+                expected_power: Some(initial),
+                expected_mute: None,
+                started: started.clone(),
+                reply,
+            }).is_ok());
+            drop(commands);
+            run_remote(FramedReader::new(reader), FramedWriter::new(writer),
+                receiver, &events, &power, &volume).await.unwrap();
+            assert!(matches!(result.await.unwrap(), Err(AndroidTvError::StateChanged)));
+            assert!(!started.load(Ordering::Acquire));
+            assert!(server_reader.read_frame().await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn guarded_mute_requires_current_matching_volume_state() {
+        for (muted, expected, allowed) in [(None, false, false), (Some(true), false, false), (Some(false), false, true)] {
+            let (client, server) = tokio::io::duplex(1024);
+            let (reader, writer) = tokio::io::split(client);
+            let (server_reader, _server_writer) = tokio::io::split(server);
+            let mut server_reader = FramedReader::new(server_reader);
+            let (commands, receiver) = mpsc::channel(1);
+            let (events, _) = broadcast::channel(1);
+            let (power, _) = watch::channel(true);
+            let (volume, _) = watch::channel(muted.map(|muted| AndroidTvVolume { level: 5, maximum: 10, muted }));
+            let (reply, result) = oneshot::channel();
+            let started = Arc::new(AtomicBool::new(false));
+            assert!(commands.try_send(RemoteCommand::Key {
+                key_code: AndroidTvKeyCode::VOLUME_MUTE,
+                action: AndroidTvKeyAction::Press,
+                expected_power: Some(true),
+                expected_mute: Some(expected),
+                started: started.clone(),
+                reply,
+            }).is_ok());
+            drop(commands);
+            run_remote(FramedReader::new(reader), FramedWriter::new(writer),
+                receiver, &events, &power, &volume).await.unwrap();
+            if allowed {
+                assert!(result.await.unwrap().is_ok());
+                assert_eq!(receive(&mut server_reader).await.key_inject.unwrap().key_code, AndroidTvKeyCode::VOLUME_MUTE.0);
+            } else {
+                assert!(matches!(result.await.unwrap(), Err(AndroidTvError::StateChanged)));
+            }
+            assert_eq!(started.load(Ordering::Acquire), allowed);
+            assert!(server_reader.read_frame().await.is_err());
+        }
     }
 
     #[tokio::test]

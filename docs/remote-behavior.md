@@ -38,7 +38,7 @@ Power uses the saved PIN-bound remote's reported power state. Re-register legacy
 4. If standby is not confirmed, reconnect to check the reported state.
 5. Retry once only if the first transmission succeeded and the fresh connection explicitly reports power still on.
 
-A failed send, disconnected verification or unknown state never authorizes another toggle. Once manual Power selects standby from a verified on report, a failed fresh check stops the action and an already-standby report completes it without sending a key; neither case may fall through to wake. Diag preserves the actual POWER send error or timeout. Standby is confirmed only by the remote's explicit power report.
+Immediately before writing a guarded key, the transport rechecks the latest reported state after processing buffered inbound messages. A changed state suppresses the key without retrying it. This does not establish unreported physical state. A failed send, disconnected verification or unknown state never authorizes another toggle. Once manual Power selects standby from a verified on report, a failed fresh check stops the action and an already-standby report completes it without sending a key; neither case may fall through to wake. Diag preserves the actual POWER send error or timeout. Standby is confirmed only by the remote's explicit power report.
 
 ### Sleep timer
 
