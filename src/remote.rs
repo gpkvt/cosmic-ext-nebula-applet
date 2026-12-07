@@ -1,0 +1,771 @@
+//! Android TV Remote v2 using a vendored Rust protocol module.
+//! New PIN pairings bind subsequent control connections to the server certificate.
+//! Legacy identities still work on trusted LANs, but cannot learn automatic MACs.
+use crate::{config::{directory, read_private, write_private}, neighbor, wol::{self, Mac}};
+use chromiacast::android_tv::{AndroidTvError, AndroidTvKeyCode, AndroidTvPairingSession, AndroidTvRemote, AndroidTvRemoteClientInfo, AndroidTvRemoteIdentity, AndroidTvRemoteEvent};
+use std::{net::{IpAddr, Ipv4Addr, SocketAddr}, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use tokio::{net::TcpStream, sync::{mpsc, oneshot, watch}, time::timeout};
+use zeroize::Zeroizing;
+
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(15);
+const NAME: &str = "COSMIC Nebula Remote";
+const MAX_DER: usize = 65536;
+const BOUND_MAGIC: &[u8; 4] = b"NEB2";
+const MAX_IDENTITY: u64 = (12 + 3 * MAX_DER) as u64;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Key {
+    Up, Down, Left, Right, Select, Back, Home, Focus, Settings,
+    VolumeUp, VolumeDown, ChannelUp, ChannelDown, Mute, Pause, PlayPause, Previous, Next, Input,
+}
+impl Key {
+    fn code(self) -> AndroidTvKeyCode {
+        use AndroidTvKeyCode as K;
+        match self {
+            Self::Up => K::DPAD_UP, Self::Down => K::DPAD_DOWN,
+            Self::Left => K::DPAD_LEFT, Self::Right => K::DPAD_RIGHT,
+            Self::Select => K::DPAD_CENTER, Self::Back => K::BACK,
+            Self::Home => K::HOME, Self::Focus => K::FOCUS, Self::Settings => K::SETTINGS,
+            Self::VolumeUp => K::VOLUME_UP, Self::VolumeDown => K::VOLUME_DOWN,
+            Self::ChannelUp => K::CHANNEL_UP, Self::ChannelDown => K::CHANNEL_DOWN,
+            Self::Mute => K::VOLUME_MUTE, Self::Pause => K::from_raw(127), Self::PlayPause => K::MEDIA_PLAY_PAUSE,
+            Self::Previous => K::MEDIA_PREVIOUS, Self::Next => K::MEDIA_NEXT, Self::Input => K::TV_INPUT,
+        }
+    }
+}
+
+fn identity_path(ip: Ipv4Addr) -> Result<PathBuf, String> {
+    Ok(directory()?.join(format!("identity-{ip}.bin")))
+}
+
+fn encode_identity(cert: &[u8], key: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+    if cert.is_empty() || key.is_empty() || cert.len() > MAX_DER || key.len() > MAX_DER {
+        return Err("Invalid identity length.".into());
+    }
+    let mut bytes = Zeroizing::new(Vec::with_capacity(4 + cert.len() + key.len()));
+    bytes.extend_from_slice(&(cert.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(cert);
+    bytes.extend_from_slice(key);
+    Ok(bytes)
+}
+
+fn split_identity(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
+    let len = u32::from_be_bytes(bytes.get(..4).ok_or("Truncated identity.")?.try_into().map_err(|_| "Invalid identity header.")?) as usize;
+    let payload = &bytes[4..];
+    if len == 0 || len > MAX_DER || len >= payload.len() || payload.len() - len > MAX_DER {
+        return Err("Invalid identity length.".into());
+    }
+    Ok(payload.split_at(len))
+}
+
+fn encode_bound(cert: &[u8], key: &[u8], pin: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+    if pin.is_empty() || pin.len() > MAX_DER { return Err("Invalid server certificate.".into()); }
+    let identity = encode_identity(cert, key)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(8 + pin.len() + identity.len()));
+    bytes.extend_from_slice(BOUND_MAGIC);
+    bytes.extend_from_slice(&(pin.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(pin);
+    bytes.extend_from_slice(&identity);
+    Ok(bytes)
+}
+
+fn split_bound(bytes: &[u8]) -> Result<(Option<&[u8]>, &[u8]), String> {
+    if !bytes.starts_with(BOUND_MAGIC) { return Ok((None, bytes)); }
+    let header = bytes.get(4..8).ok_or("Truncated server certificate length.")?;
+    let len = u32::from_be_bytes(header.try_into().map_err(|_| "Invalid certificate length.")?) as usize;
+    if len == 0 || len > MAX_DER { return Err("Invalid server certificate length.".into()); }
+    let rest = bytes.get(8..).ok_or("Truncated bound identity.")?;
+    if len >= rest.len() { return Err("Truncated bound identity.".into()); }
+    let (pin, identity) = rest.split_at(len);
+    Ok((Some(pin), identity))
+}
+
+fn load_identity(ip: Ipv4Addr) -> Result<(AndroidTvRemoteIdentity, Option<Vec<u8>>), String> {
+    let bytes = Zeroizing::new(read_private(&identity_path(ip)?, MAX_IDENTITY)
+        .map_err(|e| format!("Cannot read pairing identity; pair in the applet settings: {e}"))?);
+    let (pin, identity) = split_bound(&bytes)?;
+    let (cert, key) = split_identity(identity)?;
+    let identity = AndroidTvRemoteIdentity::from_der(cert.to_vec(), key.to_vec()).map_err(|e| format!("Invalid pairing identity: {e}"))?;
+    Ok((identity, pin.map(<[u8]>::to_vec)))
+}
+
+fn store_identity(ip: Ipv4Addr, identity: &AndroidTvRemoteIdentity, pin: &[u8]) -> Result<(), String> {
+    let bytes = encode_bound(identity.certificate_der(), identity.private_key_pkcs8_der(), pin)?;
+    neighbor::forget(ip)?;
+    write_private(&identity_path(ip)?, &bytes).map_err(|e| format!("Cannot save pairing identity: {e}"))
+}
+
+pub fn has_identity(ip: Ipv4Addr) -> bool {
+    identity_path(ip).is_ok_and(|p| p.is_file())
+}
+
+pub fn forget_identity(ip: Ipv4Addr) -> Result<(), String> {
+    neighbor::forget(ip)?;
+    match std::fs::remove_file(identity_path(ip)?) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Cannot remove local pairing identity: {e}")),
+    }
+}
+
+struct Pending {
+    ip: Ipv4Addr,
+    identity: AndroidTvRemoteIdentity,
+    session: AndroidTvPairingSession,
+    started: Instant,
+}
+
+/// Clonable Iced message handle; consumption is enforced even if cloned.
+#[derive(Clone)]
+pub struct Pairing(Arc<Mutex<Option<Pending>>>);
+
+impl std::fmt::Debug for Pairing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pairing(<redacted>)")
+    }
+}
+
+pub async fn begin_pair(ip: Ipv4Addr) -> Result<Pairing, String> {
+    let identity = tokio::task::spawn_blocking(|| AndroidTvRemoteIdentity::generate(NAME))
+        .await.map_err(|_| "Identity generation task failed.".to_string())?
+        .map_err(|e| format!("Cannot generate identity: {e}"))?;
+    let session = timeout(NETWORK_TIMEOUT, AndroidTvPairingSession::begin(IpAddr::V4(ip), &identity, NAME))
+        .await.map_err(|_| "Pairing connection timed out.".to_string())?
+        .map_err(|e| format!("Cannot start pairing: {e}"))?;
+    Ok(Pairing(Arc::new(Mutex::new(Some(Pending { ip, identity, session, started: Instant::now() })))))
+}
+
+pub fn valid_code(code: &str) -> bool {
+    code.len() == 6 && code.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl Pairing {
+    pub async fn finish(self, code: String) -> Result<String, String> {
+        let code = Zeroizing::new(code);
+        if !valid_code(&code) {
+            return Err("Enter the six hexadecimal digits shown on the projector.".into());
+        }
+        let pending = self.0.lock().map_err(|_| "Pairing session unavailable.")?.take()
+            .ok_or("Pairing session already used; start a new pairing.")?;
+        if pending.started.elapsed() > Duration::from_secs(120) {
+            return Err("Pairing expired; start again.".into());
+        }
+        let pin = pending.session.server_certificate().to_vec();
+        timeout(NETWORK_TIMEOUT, pending.session.finish(&code)).await
+            .map_err(|_| "Pairing confirmation timed out.".to_string())?
+            .map_err(|_| "Pairing rejected or disconnected; start again.".to_string())?;
+        store_identity(pending.ip, &pending.identity, &pin)?;
+        // A separate pinned control handshake establishes that the saved
+        // pairing certificate also authenticates the control endpoint.
+        let mut report = "Pairing accepted; local identity and server certificate saved.".to_owned();
+        if let Ok(remote) = connect(pending.ip).await {
+            close(remote).await;
+            if let Some(mac) = neighbor::last_known(pending.ip, &pin) {
+                report.push_str(&format!(" Last known local MAC: {mac}."));
+            }
+        }
+        Ok(report)
+    }
+}
+
+async fn connect(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
+    connect_remote(ip, true).await
+}
+
+// Keep neighbour discovery off the interactive key delivery path. When it
+// is requested, use the exact certificate pin that authenticated this session.
+async fn connect_remote(ip: Ipv4Addr, learn_mac: bool) -> Result<AndroidTvRemote, String> {
+    let (identity, pin) = tokio::task::spawn_blocking(move || load_identity(ip))
+        .await.map_err(|_| "Identity loading failed.".to_string())??;
+    let remote = timeout(NETWORK_TIMEOUT, AndroidTvRemote::connect_address_with_pin(
+        SocketAddr::new(IpAddr::V4(ip), 6466), &identity, AndroidTvRemoteClientInfo::default(), pin.as_deref()))
+        .await.map_err(|_| "Remote connection timed out.".to_string())?
+        .map_err(|e| format!("Remote connection failed: {e}"))?;
+    if learn_mac && remote.is_connected() {
+        if let Some(pin) = pin.as_deref() {
+            let _ = timeout(Duration::from_secs(3), neighbor::learn(ip, pin)).await;
+        }
+    }
+    Ok(remote)
+}
+
+async fn close(remote: AndroidTvRemote) {
+    // A close error must not cause an already-flushed command to be repeated.
+    let _ = timeout(Duration::from_secs(2), remote.close()).await;
+}
+
+pub const KEY_QUEUE_LIMIT: usize = 64;
+const KEY_MAX_AGE: Duration = Duration::from_secs(60);
+const KEY_IDLE: Duration = Duration::from_secs(20);
+type KeyResult = Result<String, String>;
+
+struct QueuedKey {
+    key: Key,
+    created: Instant,
+    reply: oneshot::Sender<KeyResult>,
+}
+
+/// One popup-scoped owner of an ordered, bounded key queue. Closing the
+/// popup or entering settings cancels the worker and any unsent keys.
+pub struct KeySession {
+    commands: mpsc::Sender<QueuedKey>,
+    cancel: watch::Sender<bool>,
+    stopped: Option<oneshot::Receiver<()>>,
+}
+
+impl KeySession {
+    pub fn new(ip: Ipv4Addr) -> (Self, impl std::future::Future<Output = ()> + Send + 'static) {
+        let (commands, receiver) = mpsc::channel(KEY_QUEUE_LIMIT);
+        let (cancel, cancelled) = watch::channel(false);
+        let (finished, stopped) = oneshot::channel();
+        (Self { commands, cancel, stopped: Some(stopped) }, async move {
+            run_keys(ip, receiver, cancelled).await;
+            let _ = finished.send(());
+        })
+    }
+
+    /// Stop the popup transport before starting a separate power/status connection.
+    pub async fn shutdown(mut self) {
+        self.cancel.send_replace(true);
+        if let Some(stopped) = self.stopped.take() {
+            let _ = timeout(Duration::from_secs(3), stopped).await;
+        }
+    }
+
+    pub fn enqueue(&self, key: Key) -> Result<oneshot::Receiver<KeyResult>, String> {
+        let (reply, result) = oneshot::channel();
+        self.commands.try_send(QueuedKey { key, created: Instant::now(), reply })
+            .map_err(|_| "Remote key queue is full or closed; press again.".to_string())?;
+        Ok(result)
+    }
+}
+
+impl Drop for KeySession {
+    fn drop(&mut self) {
+        self.cancel.send_replace(true);
+    }
+}
+
+fn can_retry_key(error: &AndroidTvError) -> bool {
+    matches!(error, AndroidTvError::KeyNotSent)
+}
+
+async fn transmit_key(ip: Ipv4Addr, session: &mut Option<AndroidTvRemote>, key: Key, created: Instant) -> KeyResult {
+    for attempt in 0..2 {
+        if created.elapsed() >= KEY_MAX_AGE {
+            return Err(format!("{key:?}: expired before transmission."));
+        }
+        if session.as_ref().is_none_or(|remote| !remote.is_connected()) {
+            *session = None;
+            match connect_remote(ip, false).await {
+                Ok(remote) => *session = Some(remote),
+                Err(_) if attempt == 0 => continue,
+                Err(error) => return Err(format!("{key:?}: not sent; {error}")),
+            }
+        }
+        if created.elapsed() >= KEY_MAX_AGE {
+            return Err(format!("{key:?}: expired before transmission."));
+        }
+        let remote = session.as_ref().ok_or("Remote session unavailable.")?;
+        if !remote.is_connected() {
+            *session = None;
+            if attempt == 0 { continue; }
+            return Err(format!("{key:?}: not sent; connection closed before transmission."));
+        }
+        // A closed channel before enqueue proves no key was transmitted.
+        // Any failure after acceptance may have delivered the key.
+        match timeout(Duration::from_secs(6), remote.press_key(key.code())).await {
+            Ok(Ok(())) => return Ok(format!("{key:?}: sent (device action not acknowledged).")),
+            Ok(Err(error)) if attempt == 0 && can_retry_key(&error) => {
+                *session = None;
+            }
+            Ok(Err(error)) if can_retry_key(&error) => {
+                return Err(format!("{key:?}: not sent; {error}"));
+            }
+            Ok(Err(error)) => return Err(format!("{key:?}: transmission failed; outcome may be unknown: {error}")),
+            Err(_) => return Err(format!("{key:?}: transmission timed out; outcome unknown.")),
+        }
+    }
+    unreachable!("bounded key transmission returns on the final attempt")
+}
+
+async fn run_keys(ip: Ipv4Addr, mut queue: mpsc::Receiver<QueuedKey>, mut cancelled: watch::Receiver<bool>) {
+    // Opening the remote is an explicit user action. Prepare its connection
+    // without injecting a key, so the first click does not pay the handshake
+    // cost in the usual case. The FIFO remains available while connecting.
+    let mut session = tokio::select! {
+        biased;
+        _ = cancelled.changed() => return,
+        result = connect_remote(ip, false) => result.ok(),
+    };
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = cancelled.changed() => break,
+            next = async {
+                if session.is_some() {
+                    timeout(KEY_IDLE, queue.recv()).await
+                } else {
+                    Ok(queue.recv().await)
+                }
+            } => next,
+        };
+        let command = match next {
+            Ok(command) => command,
+            Err(_) => {
+                if let Some(remote) = session.take() {
+                    close(remote).await;
+                }
+                continue;
+            }
+        };
+        let Some(command) = command else { break; };
+        let result = tokio::select! {
+            biased;
+            _ = cancelled.changed() => break,
+            result = transmit_key(ip, &mut session, command.key, command.created) => result,
+        };
+        if result.is_err() {
+            session = None;
+            // Never replay the failed key, but keep later independently
+            // requested keys in FIFO order and reconnect for the next one.
+        }
+        let _ = command.reply.send(result);
+    }
+    // Cancel queued work before closing the transport. A key already being
+    // written may have been delivered; its outcome is never replayed.
+    drop(queue);
+    if let Some(remote) = session.take() { close(remote).await; }
+}
+
+/// A fresh PIN-bound handshake is the only evidence used to select a power
+/// action or authorize a second POWER press.
+async fn connect_power(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
+    connect_power_with_timeout(ip, NETWORK_TIMEOUT).await
+}
+
+async fn connect_power_with_timeout(ip: Ipv4Addr, limit: Duration) -> Result<AndroidTvRemote, String> {
+    let (identity, pin) = load_identity(ip)?;
+    let pin = pin.ok_or("Register the remote again to enable pinned power verification.")?;
+    let remote = timeout(limit, AndroidTvRemote::connect_address_with_pin(
+        SocketAddr::new(IpAddr::V4(ip), 6466), &identity, AndroidTvRemoteClientInfo::default(), Some(&pin)))
+        .await.map_err(|_| "Power verification connection timed out.")?
+        .map_err(|e| format!("Power verification unavailable: {e}"))?;
+    if !remote.is_connected() { return Err("Remote disconnected; power unknown.".into()); }
+    Ok(remote)
+}
+
+const MAX_STANDBY_ATTEMPTS: usize = 2;
+
+fn retry_standby(attempt: usize, sent: bool, fresh_power: Option<bool>) -> bool {
+    attempt < MAX_STANDBY_ATTEMPTS && sent && fresh_power == Some(true)
+}
+
+async fn standby_on(ip: Ipv4Addr, mut remote: AndroidTvRemote) -> KeyResult {
+    for attempt in 1..=MAX_STANDBY_ATTEMPTS {
+        if !remote.is_connected() {
+            close(remote).await;
+            return Err("Projector connection closed; power state unknown. No further power key sent.".into());
+        }
+        if !remote.powered_on() {
+            close(remote).await;
+            return Ok("Projector reports standby; no further power key sent.".into());
+        }
+        let mut events = remote.subscribe();
+        let sent = matches!(timeout(Duration::from_secs(5), remote.press_power_key()).await, Ok(Ok(())));
+        let observed = if sent {
+            timeout(Duration::from_secs(3), async {
+                loop {
+                    if !remote.is_connected() { break false; }
+                    if !remote.powered_on() { break true; }
+                    match events.recv().await {
+                        Ok(AndroidTvRemoteEvent::PowerChanged { powered_on: false }) => break true,
+                        Ok(AndroidTvRemoteEvent::Disconnected { .. }) | Err(_) => break false,
+                        _ => {}
+                    }
+                }
+            }).await.unwrap_or(false)
+        } else { false };
+        close(remote).await;
+        if observed {
+            return Ok(format!("Projector reports standby (attempt {attempt})."));
+        }
+        // A missing event or disconnect is not proof of standby or failure.
+        // Reconnect, and only retry a successfully transmitted key when the
+        // new handshake positively reports that the projector is still on.
+        remote = match connect_power(ip).await {
+            Ok(remote) => remote,
+            Err(error) => return Err(format!("Standby not confirmed; power unknown, not retried: {error}")),
+        };
+        let fresh = remote.is_connected().then(|| remote.powered_on());
+        if fresh == Some(false) {
+            close(remote).await;
+            return Ok(format!("Projector reports standby (attempt {attempt})."));
+        }
+        if !retry_standby(attempt, sent, fresh) {
+            close(remote).await;
+            return Err(if fresh == Some(true) {
+                format!("Projector still reports power on after {attempt} standby attempt(s); no further retry.")
+            } else {
+                "Standby not confirmed; power unknown, not retried.".into()
+            });
+        }
+    }
+    unreachable!("bounded standby loop returns on the final attempt")
+}
+
+/// Explicit UI power action: standby only on verified power-on; otherwise
+/// use the existing non-toggle wake path. Unknown never means confirmed off.
+pub async fn toggle_power(config: crate::config::Config) -> (bool, KeyResult) {
+    let ip = if config.ip.is_empty() { None } else {
+        match crate::config::local_ip(&config.ip) {
+            Ok(ip) => Some(ip),
+            Err(error) => return (false, Err(error)),
+        }
+    };
+    let mut initial = "No registered network remote; power unknown.".to_owned();
+    if let Some(ip) = ip.filter(|ip| has_identity(*ip)) {
+        if let Err(error) = require_test_identity(ip) { return (false, Err(error)); }
+        match connect_power(ip).await {
+            Ok(remote) if remote.is_connected() && remote.powered_on() =>
+                return (false, standby_on(ip, remote).await),
+            Ok(remote) if remote.is_connected() =>
+                return (true, wake_network(ip, remote, "Network remote reports standby; ".into()).await),
+            Ok(remote) => {
+                close(remote).await;
+                initial = "Network remote disconnected; power unknown.".into();
+            }
+            Err(error) => initial = format!("Initial network power check unavailable: {error}"),
+        }
+    }
+    let result: KeyResult = async {
+        if !config.bluetooth_mac.is_empty() {
+            let mac = Mac::parse(&config.bluetooth_mac)?;
+            match crate::bluetooth::wake(mac).await {
+                Ok(report) => initial.push_str(&format!(" {report}")),
+                Err(error) => initial.push_str(&format!(" Bluetooth wake unavailable: {error}")),
+            }
+            if let Some(ip) = ip.filter(|ip| has_identity(*ip)) {
+                match recheck_wake(ip).await {
+                    Ok(remote) => return wake_network(ip, remote, initial).await,
+                    Err(error) => initial.push_str(&format!(" Network recheck unavailable: {error}")),
+                }
+            }
+            // A successful Bluetooth connection alone is not a confirmed wake.
+            // If network verification remains unavailable, try only the saved
+            // Wi-Fi target, without changing either pairing.
+        }
+        let magic: KeyResult = async {
+            let mac = if config.wifi_mac.is_empty() { None } else { Some(Mac::wifi(&config.wifi_mac)?) };
+            magic_packet(ip, mac, wol::parse_destination(&config.broadcast)?).await
+        }.await;
+        let report = describe_magic_fallback(initial, magic)?;
+        if let Some(ip) = ip.filter(|ip| has_identity(*ip)) {
+            match recheck_wake(ip).await {
+                Ok(remote) => return wake_network(ip, remote, format!("{report} Subsequent network check:")).await,
+                Err(error) => return Ok(format!("{report} Network verification unavailable: {error}")),
+            }
+        }
+        Ok(report)
+    }.await;
+    (true, result)
+}
+
+fn describe_magic_fallback(context: String, result: KeyResult) -> KeyResult {
+    result.map(|report| if report.to_ascii_lowercase().contains("wake not confirmed") {
+        format!("{context} {report}")
+    } else {
+        format!("{context} {report} Wake not confirmed.")
+    })
+        .map_err(|error| format!("{context} WoWLAN unavailable: {error} Wake not confirmed."))
+}
+
+/// Explicit, generic media pause; mute only when current volume is known to be
+/// unmuted. Do not send power, play or toggle-playback keys.
+pub async fn interrupt(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<String, String> {
+    let remote = connect(ip).await?;
+    if !remote.powered_on() {
+        close(remote).await;
+        return Ok("Projector reports standby; no commands sent.".into());
+    }
+    let mut report = Vec::new();
+    if pause {
+        match timeout(Duration::from_secs(3), remote.press_key(Key::Pause.code())).await {
+            Ok(Ok(())) => report.push("Pause key sent; playback outcome unknown."),
+            _ => report.push("Pause key failed or timed out; not retried."),
+        }
+    }
+    if mute && remote.powered_on() {
+        match remote.volume().map(|volume| volume.muted) {
+            Some(false) => match timeout(Duration::from_secs(3), remote.press_key(Key::Mute.code())).await {
+                Ok(Ok(())) => report.push("Mute key sent; sound outcome not confirmed."),
+                _ => report.push("Mute key failed or timed out; not retried."),
+            },
+            Some(true) => report.push("Already muted; no mute key sent."),
+            None => report.push("Mute state unknown; no toggle sent."),
+        }
+    }
+    close(remote).await;
+    Ok(report.join(" "))
+}
+
+pub async fn reachable(ip: Ipv4Addr) -> bool {
+    matches!(timeout(Duration::from_secs(3), TcpStream::connect((ip, 6466))).await, Ok(Ok(_)))
+}
+
+pub async fn status(ip: Ipv4Addr) -> Result<String, String> {
+    if !has_identity(ip) {
+        return Ok(if reachable(ip).await {
+            "Remote TCP service reachable; power state unknown. Pair to read device state.".into()
+        } else {
+            "Remote TCP service not reachable; projector power state unknown.".into()
+        });
+    }
+    let remote = connect(ip).await?;
+    let mut text = if remote.powered_on() { "Remote reports power on".to_owned() } else { "Remote reports power off/standby".to_owned() };
+    if let Some(volume) = remote.volume() {
+        text.push_str(&format!("; volume {}/{}{}", volume.level, volume.maximum, if volume.muted { " (muted)" } else { "" }));
+    }
+    close(remote).await;
+    match load_identity(ip) {
+        Ok((_, Some(pin))) => match neighbor::last_known(ip, &pin) {
+            Some(mac) => text.push_str(&format!("; last known local MAC: {mac}")),
+            None => text.push_str("; no eligible MAC cached (same subnet and reachable neighbour required)"),
+        },
+        Ok((_, None)) => text.push_str("; pair again to enable automatic MAC learning"),
+        Err(_) => {}
+    }
+    Ok(text)
+}
+
+/// Pinned power verification without neighbour learning or a power toggle.
+pub(crate) async fn test_observe(ip: Ipv4Addr, send_wakeup: bool) -> Result<bool, String> {
+    let remote = connect_power_with_timeout(ip, Duration::from_secs(5)).await?;
+    if send_wakeup && !remote.powered_on() {
+        match timeout(Duration::from_secs(3), remote.press_wake_key()).await {
+            Ok(Ok(())) => {},
+            Ok(Err(e)) => { close(remote).await; return Err(format!("Explicit WAKEUP send failed: {e}")); }
+            Err(_) => { close(remote).await; return Err("Explicit WAKEUP send timed out.".into()); }
+        }
+    }
+    let powered_on = remote.powered_on();
+    let connected = remote.is_connected();
+    close(remote).await;
+    if connected { Ok(powered_on) } else { Err("Remote disconnected; power unknown.".into()) }
+}
+
+pub(crate) fn require_test_identity(ip: Ipv4Addr) -> Result<(), String> {
+    let (_, pin) = load_identity(ip)?;
+    if pin.is_none() { return Err("Register the network remote again for PIN-bound power verification.".into()); }
+    Ok(())
+}
+
+/// Try the saved paired Bluetooth connection as an experimental wake transport.
+/// If the registered network endpoint becomes available, try BACK (never
+/// POWER) while it reports standby and observe the reported state.
+pub async fn wake_bluetooth(ip: Option<Ipv4Addr>, mac: Mac) -> KeyResult {
+    let report = crate::bluetooth::wake(mac).await?;
+    let Some(ip) = ip.filter(|ip| has_identity(*ip)) else {
+        return Ok(format!("{report} No registered network remote; wake not confirmed."));
+    };
+    match recheck_wake(ip).await {
+        Ok(remote) => wake_network(ip, remote, report).await,
+        Err(error) => Ok(format!("{report} Pinned network verification unavailable: {error} Wake not confirmed.")),
+    }
+}
+
+// One bounded, authenticated network recheck after a transport wake attempt.
+// Unlike the old four-second CLI path, allow the complete handshake timeout.
+async fn recheck_wake(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    connect_power(ip).await
+}
+
+// The observed projector wake trigger is BACK. Do not send it to an
+// already awake or unknown-state device: it is also a navigation key.
+fn projector_wake_key(power: Option<bool>) -> Option<AndroidTvKeyCode> {
+    (power == Some(false)).then(|| Key::Back.code())
+}
+
+async fn wake_network(ip: Ipv4Addr, remote: AndroidTvRemote, mut report: String) -> KeyResult {
+    if !remote.is_connected() {
+        close(remote).await;
+        return Err(format!("{report} Network remote disconnected; wake not confirmed."));
+    }
+    let Some(key) = projector_wake_key(remote.is_connected().then(|| remote.powered_on())) else {
+        let connected = remote.is_connected();
+        close(remote).await;
+        if connected {
+            report.push_str(" Network remote reports power on; no key sent.");
+            return Ok(report);
+        }
+        return Err(format!("{report} Network remote disconnected; wake not confirmed."));
+    };
+    let mut events = remote.subscribe();
+    let mut confirmed = false;
+    let result = match timeout(Duration::from_secs(6), remote.press_key(key)).await {
+        Ok(Ok(())) => {
+            let observed = timeout(Duration::from_secs(3), async {
+                loop {
+                    if !remote.is_connected() { break false; }
+                    if remote.powered_on() { break true; }
+                    match events.recv().await {
+                        Ok(AndroidTvRemoteEvent::PowerChanged { powered_on: true }) => break true,
+                        Ok(AndroidTvRemoteEvent::Disconnected { .. }) | Err(_) => break false,
+                        _ => {}
+                    }
+                }
+            }).await.unwrap_or(false);
+            confirmed = observed;
+            if observed { Ok(" BACK (key 4) sent; network remote reports power on.".to_owned()) }
+            else { Ok(" BACK (key 4) sent once; wake not confirmed.".to_owned()) }
+        }
+        Ok(Err(error)) => Err(format!(" BACK (key 4) failed; outcome unknown, not retried: {error}")),
+        Err(_) => Err(" BACK (key 4) timed out; outcome unknown, not retried.".to_owned()),
+    };
+    close(remote).await;
+    // A disconnected or silent session after BACK is ambiguous. Verify on a
+    // fresh pinned connection, but never send a second navigation key.
+    if !confirmed {
+        match connect_power(ip).await {
+            Ok(fresh) => {
+                let on = fresh.is_connected().then(|| fresh.powered_on());
+                close(fresh).await;
+                if on == Some(true) {
+                    return Ok(format!("{report} Subsequent authenticated check reports power on; BACK not repeated."));
+                }
+                report.push_str(if on == Some(false) { " Fresh check reports standby." } else { " Fresh check disconnected; power unknown." });
+            }
+            Err(error) => report.push_str(&format!(" Fresh network verification unavailable: {error}")),
+        }
+    }
+    result.map(|detail| report.clone() + &detail).map_err(|detail| report + &detail)
+}
+
+/// Send a magic packet directly, without opening a Remote v2 session.
+pub async fn magic_packet(ip: Option<Ipv4Addr>, mac: Option<Mac>, broadcast: Ipv4Addr) -> Result<String, String> {
+    let (mac, plan) = match (mac, ip) {
+        (Some(mac), Some(ip)) => (mac, neighbor::manual_target(ip, broadcast).await?),
+        (Some(mac), None) => {
+            let endpoints = wol::WAKE_PORTS.into_iter().map(|port| std::net::SocketAddrV4::new(broadcast, port)).collect();
+            return wol::wake_endpoints(mac, endpoints, None).await;
+        }
+        (None, Some(ip)) => {
+            let (_, pin) = load_identity(ip)?;
+            let pin = pin.ok_or("Pair again to enable automatic MAC learning.")?;
+            neighbor::target(ip, &pin, broadcast).await?
+        }
+        (None, None) => return Err("Configure a projector IP or a manual Wi-Fi MAC first.".into()),
+    };
+    let result = wol::wake_endpoints(mac, plan.endpoints, Some(plan.source)).await;
+    let context = format!(" Interface: {}.{}", plan.interface, if plan.rejected.is_empty() { String::new() } else { format!(" Skipped routes: {}", plan.rejected.join("; ")) });
+    result.map(|report| report + &context).map_err(|error| error + &context)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn key_queue_is_bounded_and_preserves_explicit_order() {
+        let (commands, mut queue) = mpsc::channel(KEY_QUEUE_LIMIT);
+        let (cancel, cancelled) = watch::channel(false);
+        let session = KeySession { commands, cancel, stopped: None };
+        let mut replies = Vec::new();
+        for index in 0..KEY_QUEUE_LIMIT {
+            replies.push(session.enqueue(if index % 2 == 0 { Key::Up } else { Key::Down }).unwrap());
+        }
+        assert!(session.enqueue(Key::Select).is_err());
+        let first = queue.try_recv().unwrap();
+        assert!(matches!(first.key, Key::Up));
+        let second = queue.try_recv().unwrap();
+        assert!(matches!(second.key, Key::Down));
+        let _ = first.reply.send(Err("first key failed".into()));
+        let _ = second.reply.send(Ok("second key sent".into()));
+        assert!(replies.remove(0).await.unwrap().is_err());
+        assert!(replies.remove(0).await.unwrap().is_ok());
+        assert!(matches!(queue.try_recv().unwrap().key, Key::Up));
+        drop(queue);
+        assert!(replies.pop().unwrap().await.is_err());
+        drop(session);
+        assert!(*cancelled.borrow());
+    }
+    #[test]
+    fn missing_bluetooth_record_preserves_diagnostics_and_unknown_wake() {
+        let context = "Network power unknown. Bluetooth wake unavailable: no paired record.";
+        let report = describe_magic_fallback(context.into(), Ok("Magic packet sent.".into())).unwrap();
+        assert!(report.contains(context));
+        assert!(report.contains("Wake not confirmed."));
+        let error = describe_magic_fallback(context.into(), Err("No eligible MAC.".into())).unwrap_err();
+        assert!(error.contains(context));
+        assert!(error.contains("No eligible MAC."));
+        assert!(error.contains("Wake not confirmed."));
+    }
+
+    #[test]
+    fn standby_retry_requires_fresh_positive_power_and_successful_send() {
+        assert!(retry_standby(1, true, Some(true)));
+        for state in [Some(false), None] {
+            assert!(!retry_standby(1, true, state));
+        }
+        assert!(!retry_standby(1, false, Some(true)));
+        assert!(!retry_standby(2, true, Some(true)));
+    }
+    #[test]
+    fn identity_framing_roundtrip() {
+        let bytes = encode_identity(b"certificate", b"key").unwrap();
+        assert_eq!(split_identity(&bytes).unwrap(), (&b"certificate"[..], &b"key"[..]));
+        assert!(split_identity(b"bad").is_err());
+        assert!(split_identity(&[0,0,0,0,1]).is_err());
+        assert!(split_identity(&[0,0,0,9,1,2]).is_err());
+        assert!(encode_identity(b"", b"key").is_err());
+    }
+    #[test]
+    fn bound_identity_preserves_legacy_and_rejects_truncation() {
+        let old = encode_identity(b"cert", b"key").unwrap();
+        assert_eq!(split_bound(&old).unwrap(), (None, old.as_slice()));
+        let bound = encode_bound(b"cert", b"key", b"server").unwrap();
+        let (pin, identity) = split_bound(&bound).unwrap();
+        assert_eq!(pin, Some(&b"server"[..]));
+        assert_eq!(split_identity(identity).unwrap(), (&b"cert"[..], &b"key"[..]));
+        assert!(split_bound(b"NEB2").is_err());
+        assert!(split_bound(b"NEB2\0\0\0\x06abc").is_err());
+    }
+    #[test]
+    fn pairing_code_is_exact_hex() {
+        assert!(valid_code("aB012f"));
+        for code in ["12345", "1234567", "12zz56", " 12345"] { assert!(!valid_code(code)); }
+    }
+    #[test]
+    fn projector_wake_uses_back_only_when_standby_is_reported() {
+        assert_eq!(projector_wake_key(Some(false)), Some(AndroidTvKeyCode::BACK));
+        assert_eq!(projector_wake_key(Some(false)).unwrap().raw(), 4);
+        assert_eq!(projector_wake_key(Some(true)), None);
+        assert_eq!(projector_wake_key(None), None);
+    }
+    #[test]
+    fn only_definitely_unsent_keys_can_be_retried() {
+        assert!(can_retry_key(&AndroidTvError::KeyNotSent));
+        assert!(!can_retry_key(&AndroidTvError::ConnectionClosed));
+        assert!(!can_retry_key(&AndroidTvError::TimedOut("key injection")));
+        assert!(!can_retry_key(&AndroidTvError::UnsupportedFeature("key injection")));
+    }
+
+    #[test]
+    fn projector_and_program_keys_use_documented_android_codes() {
+        for (key, code) in [(Key::Focus, 80), (Key::ChannelUp, 166),
+            (Key::ChannelDown, 167), (Key::Input, 178)] {
+            assert_eq!(key.code().raw(), code);
+        }
+    }
+
+    #[test]
+    fn ordinary_keys_are_not_power_toggles() {
+        for key in [Key::Up, Key::Down, Key::Left, Key::Right, Key::Select, Key::Back,
+            Key::Home, Key::Focus, Key::Settings, Key::VolumeUp, Key::VolumeDown, Key::Mute,
+            Key::ChannelUp, Key::ChannelDown, Key::Pause, Key::PlayPause, Key::Previous, Key::Next, Key::Input] {
+            assert_ne!(key.code(), AndroidTvKeyCode::POWER);
+        }
+        assert_eq!(Key::Pause.code().raw(), 127);
+        assert_ne!(Key::Pause.code(), Key::PlayPause.code());
+    }
+}

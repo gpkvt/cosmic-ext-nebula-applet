@@ -1,0 +1,190 @@
+//! Remote presentation only: native COSMIC widgets with rounded geometry.
+//! All colors, focus, disabled and pressed states come from the current theme.
+use crate::app::Message;
+use cosmic::{Element, iced::Length, widget};
+use cosmic_ext_nebula_applet::remote::Key;
+
+pub(crate) const REMOTE_CARD_WIDTH: f32 = 336.0;
+const DIRECTION_KEY: f32 = 64.0;
+const PAD_DIAMETER: f32 = 236.0;
+const COLUMN_WIDTH: f32 = 80.0;
+const ROCKER_HEIGHT: f32 = 48.0;
+const ROCKER_GAP: u16 = 2;
+
+fn key_radius(width: f32, height: f32) -> f32 {
+    width.min(height) / 2.0
+}
+
+fn key_button(label: &'static str, message: Message, enabled: bool,
+    width: f32, height: f32, accent: bool) -> Element<'static, Message> {
+    let radius = key_radius(width, height);
+    shaped_key(widget::text(label).size(if height >= 56.0 { 22 } else { 15 }).into(), message, enabled, width, height, accent, [radius; 4])
+}
+
+fn rocker_radii(up: bool) -> [f32; 4] {
+    let outer = key_radius(COLUMN_WIDTH, ROCKER_HEIGHT);
+    if up { [outer, outer, 4.0, 4.0] } else { [4.0, 4.0, outer, outer] }
+}
+
+fn rocker_key(up: bool, key: Key, enabled: bool) -> Element<'static, Message> {
+    shaped_key(widget::text(if up { "+" } else { "−" }).size(24).into(),
+        Message::Key(key), enabled, COLUMN_WIDTH, ROCKER_HEIGHT, false, rocker_radii(up))
+}
+
+fn icon_key(icon: &'static str, label: &'static str, key: Key, enabled: bool) -> Element<'static, Message> {
+    let radius = key_radius(COLUMN_WIDTH, ROCKER_HEIGHT);
+    let button = shaped_key(widget::icon::from_name(icon).icon().size(24).into(),
+        Message::Key(key), enabled, COLUMN_WIDTH, ROCKER_HEIGHT, false, [radius; 4]);
+    widget::tooltip(button, widget::text(label), widget::tooltip::Position::Top).into()
+}
+
+fn column_heading(label: &'static str) -> Element<'static, Message> {
+    widget::container(widget::text::caption(label)).center_x(Length::Fixed(COLUMN_WIDTH)).into()
+}
+
+fn rocker(label: &'static str, up: Key, down: Key, enabled: bool, gap: u16) -> Element<'static, Message> {
+    widget::Column::new().spacing(gap)
+        .push(column_heading(label))
+        .push(widget::Column::new().spacing(ROCKER_GAP)
+            .push(rocker_key(true, up, enabled))
+            .push(rocker_key(false, down, enabled))).into()
+}
+
+fn media_width(row_gap: u16) -> f32 {
+    (3.0 * COLUMN_WIDTH - f32::from(row_gap)) / 4.0
+}
+
+fn shaped_key(content: Element<'static, Message>, message: Message, enabled: bool,
+    width: f32, height: f32, accent: bool, radii: [f32; 4]) -> Element<'static, Message> {
+    use cosmic::widget::button::{ButtonClass, Catalog, Style};
+    let base = move || if accent { ButtonClass::Suggested } else { ButtonClass::Standard };
+    let shape = move |mut style: Style| {
+        style.border_radius = radii.into();
+        style
+    };
+    let class = ButtonClass::Custom {
+        active: Box::new(move |focused, theme| shape(Catalog::active(theme, focused, false, &base()))),
+        disabled: Box::new(move |theme| shape(Catalog::disabled(theme, &base()))),
+        hovered: Box::new(move |focused, theme| shape(Catalog::hovered(theme, focused, false, &base()))),
+        pressed: Box::new(move |focused, theme| shape(Catalog::pressed(theme, focused, false, &base()))),
+    };
+    widget::button::custom(widget::container(content)
+        .center_x(Length::Fill).center_y(Length::Fill))
+        .class(class).padding(0).width(Length::Fixed(width)).height(Length::Fixed(height))
+        .on_press_maybe(enabled.then_some(message)).into()
+}
+
+fn rounded_surface(radius: f32, inset: bool) -> cosmic::theme::Container<'static> {
+    cosmic::theme::Container::custom(move |theme| {
+        // Use native surfaces and divider contrast, with no baked-in colors.
+        let mut style = if inset {
+            cosmic::theme::Container::primary(theme.cosmic(), false)
+        } else {
+            cosmic::theme::Container::secondary(theme.cosmic(), false)
+        };
+        style.border.radius = radius.into();
+        style.border.width = 1.0;
+        style.border.color = theme.cosmic().secondary(false).component.divider.into();
+        style
+    })
+}
+
+fn action_button(label: &'static str, message: Message, enabled: bool) -> Element<'static, Message> {
+    widget::button::standard(label).on_press_maybe(enabled.then_some(message)).into()
+}
+
+pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wake: bool, can_status: bool, german: bool, power_feedback: Option<String>, key_feedback: Option<String>, pending_keys: usize, sent_keys: usize, failed_keys: usize) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
+        let tr = |en: &'static str, de: &'static str| if german { de } else { en };
+        let keys_available = available && paired && pending_keys < cosmic_ext_nebula_applet::remote::KEY_QUEUE_LIMIT;
+        let key = |label, key_code, width, height, accent| key_button(label, Message::Key(key_code), keys_available, width, height, accent);
+        let theme = cosmic::theme::active();
+        let theme = theme.cosmic();
+        let key_gap = theme.space_xxs().clamp(2, 6);
+        let row_gap = theme.space_xs().clamp(4, 10);
+        let group_gap = theme.space_s().clamp(8, 16);
+        let spacer = || widget::Space::new().width(Length::Fixed(DIRECTION_KEY)).height(Length::Fixed(DIRECTION_KEY));
+        let pad = widget::Column::new().spacing(key_gap).align_x(cosmic::iced::Alignment::Center)
+            .push(widget::Row::new().spacing(key_gap)
+                .push(spacer()).push(key("▲", Key::Up, DIRECTION_KEY, DIRECTION_KEY, false)).push(spacer()))
+            .push(widget::Row::new().spacing(key_gap)
+                .push(key("◀", Key::Left, DIRECTION_KEY, DIRECTION_KEY, false))
+                .push(key("OK", Key::Select, DIRECTION_KEY, DIRECTION_KEY, true))
+                .push(key("▶", Key::Right, DIRECTION_KEY, DIRECTION_KEY, false)))
+            .push(widget::Row::new().spacing(key_gap)
+                .push(spacer()).push(key("▼", Key::Down, DIRECTION_KEY, DIRECTION_KEY, false)).push(spacer()));
+        let body = widget::Column::new().spacing(group_gap).width(Length::Fill).align_x(cosmic::iced::Alignment::Center)
+            .push(widget::text::title3("NEBULA"))
+            .push(widget::text::caption(if paired { tr("Remote registered locally", "Fernbedienung lokal registriert") } else { tr("Setup required", "Einrichtung erforderlich") }))
+            .push(key_button(tr("⏻  Power", "⏻  Ein / Aus"), Message::Power, available && power_available && (paired || can_wake), 256.0, 44.0, true))
+            .push(widget::container(widget::scrollable(widget::Column::new().spacing(2)
+                .push(widget::text::caption(format!("{}: {sent_keys} · {}: {pending_keys} · {}: {failed_keys}", tr("Sent", "Gesendet"), tr("Pending", "Ausstehend"), tr("Failed", "Fehler"))))
+                .push_maybe(key_feedback.map(|report| widget::text::caption(report)))
+                .push_maybe(power_feedback.map(|report| widget::text::caption(report))))
+                .height(Length::Fill)).height(Length::Fixed(52.0)).width(Length::Fill))
+            .push(widget::container(pad)
+                .width(Length::Fixed(PAD_DIAMETER)).height(Length::Fixed(PAD_DIAMETER))
+                .center_x(Length::Fixed(PAD_DIAMETER)).center_y(Length::Fixed(PAD_DIAMETER))
+                .class(rounded_surface(PAD_DIAMETER / 2.0, true)))
+            .push(widget::Row::new().spacing(row_gap)
+                .push(key(tr("↩ Back", "↩ Zurück"), Key::Back, COLUMN_WIDTH, 44.0, false))
+                .push(key(tr("⌂ Home", "⌂ Start"), Key::Home, COLUMN_WIDTH, 44.0, false))
+                .push(widget::tooltip(key(tr("Focus", "Fokus"), Key::Focus, COLUMN_WIDTH, 44.0, false),
+                    widget::text(tr("Focus key (projector support unverified)", "Fokustaste (Projektorunterstützung ungeprüft)")),
+                    widget::tooltip::Position::Top)))
+            .push(widget::Row::new().spacing(row_gap)
+                .push(rocker(tr("VOL", "LAUTST."), Key::VolumeUp, Key::VolumeDown, keys_available, key_gap))
+                .push(widget::Column::new().spacing(key_gap)
+                    .push(column_heading(" "))
+                    .push(widget::Column::new().spacing(ROCKER_GAP)
+                        .push(icon_key("audio-volume-muted-symbolic", tr("Mute", "Stumm"), Key::Mute, keys_available))
+                        .push(icon_key("emblem-system-symbolic", tr("TV settings", "TV-Einstellungen"), Key::Settings, keys_available))))
+                .push(rocker(tr("PROG", "PROG"), Key::ChannelUp, Key::ChannelDown, keys_available, key_gap)))
+            .push(widget::Row::new().spacing(row_gap)
+                .push(key("⏮", Key::Previous, media_width(row_gap), 42.0, false))
+                .push(key("⏯", Key::PlayPause, media_width(row_gap), 42.0, true))
+                .push(key("⏭", Key::Next, media_width(row_gap), 42.0, false))
+                .push(widget::tooltip(key(tr("Input", "Quelle"), Key::Input, media_width(row_gap), 42.0, false),
+                    widget::text(tr("Input selection (projector support unverified)", "Eingangsquelle (Projektorunterstützung ungeprüft)")),
+                    widget::tooltip::Position::Top)));
+        widget::Column::new().spacing(group_gap).width(Length::Fixed(REMOTE_CARD_WIDTH)).align_x(cosmic::iced::Alignment::Center)
+            .push(widget::container(body.padding(group_gap))
+                .center_x(Length::Fixed(REMOTE_CARD_WIDTH))
+                .class(rounded_surface(30.0, false)))
+            .push(widget::Row::new().spacing(row_gap)
+                .push(action_button(tr("Settings", "Einstellungen"), Message::Settings, available && pending_keys == 0))
+                .push(action_button("Status", Message::Status, available && can_status && pending_keys == 0)))
+    }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_keys_use_pill_or_circle_geometry() {
+        assert_eq!(key_radius(DIRECTION_KEY, DIRECTION_KEY), 32.0);
+        assert_eq!(key_radius(124.0, 44.0), 22.0);
+    }
+    #[test]
+    fn rocker_segments_have_matching_inner_and_outer_corners() {
+        assert_eq!(rocker_radii(true), [24.0, 24.0, 4.0, 4.0]);
+        assert_eq!(rocker_radii(false), [4.0, 4.0, 24.0, 24.0]);
+    }
+    #[test]
+    fn all_three_column_groups_share_the_same_width() {
+        for gap in 4..=10 {
+            let navigation = 3.0 * COLUMN_WIDTH + 2.0 * f32::from(gap);
+            let rockers = 3.0 * COLUMN_WIDTH + 2.0 * f32::from(gap);
+            let media = 4.0 * media_width(gap) + 3.0 * f32::from(gap);
+            assert_eq!(navigation, rockers);
+            assert_eq!(navigation, media);
+            assert!(navigation <= REMOTE_CARD_WIDTH - 32.0);
+        }
+    }
+
+    #[test]
+    fn pad_contains_outer_key_bounds_at_maximum_gap() {
+        // The extreme corner of a directional key is still within the circle.
+        let outside = 1.5 * DIRECTION_KEY + 6.0;
+        let half = DIRECTION_KEY / 2.0;
+        assert!(outside * outside + half * half < (PAD_DIAMETER / 2.0).powi(2));
+    }
+}

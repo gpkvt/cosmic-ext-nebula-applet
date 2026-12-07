@@ -1,0 +1,16 @@
+[Desktop Entry]
+Name=Nebula Remote
+Name[de]=Nebula-Fernbedienung
+Comment=Local projector remote for COSMIC
+Comment[de]=Lokale Projektor-Fernbedienung für COSMIC
+Type=Application
+Icon=com.gpkvt.CosmicNebulaApplet
+Exec=cosmic-ext-nebula-applet
+Terminal=false
+Categories=Utility;
+Keywords=COSMIC;Applet;Nebula;Projector;Remote;
+NoDisplay=true
+StartupNotify=true
+X-CosmicApplet=true
+X-CosmicShrinkable=true
+X-HostWaylandDisplay=true

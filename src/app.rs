@@ -1,0 +1,614 @@
+//! COSMIC popup. Network work is performed by bounded asynchronous tasks.
+use cosmic::{iced::{Length, Limits, window::Id, platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup}}, prelude::*, widget};
+use cosmic_ext_nebula_applet::{bluetooth, config::{Config, local_ip}, discovery, remote::{self, Key, Pairing}, wol::Mac};
+use std::net::Ipv4Addr;
+
+// Both libcosmic autosize and the Wayland positioner need matching limits.
+const POPUP_WIDTH: f32 = 408.0;
+// Match the existing remote geometry, including theme-dependent spacing.
+// A single viewport is shared by the remote, settings and authentication.
+const POPUP_HEIGHT: f32 = 740.0;
+const POPUP_PADDING: u16 = 12;
+// libcosmic's vertical scrollbar overlays the rightmost 8 logical pixels.
+// Reserve the same gutter on both sides, even when it is hidden.
+const SCROLL_GUTTER: u16 = 16;
+
+fn popup_limits() -> Limits {
+    Limits::NONE.min_width(POPUP_WIDTH).max_width(POPUP_WIDTH)
+        .min_height(POPUP_HEIGHT).max_height(POPUP_HEIGHT)
+}
+
+fn inset<'a>(content: impl Into<Element<'a, Message>>) -> widget::Container<'a, Message, cosmic::Theme, cosmic::Renderer> {
+    widget::container(content).width(Length::Fill).padding([0, SCROLL_GUTTER])
+}
+
+fn settings_scroll<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    widget::scrollable(widget::container(content).width(Length::Fill)
+        .padding([8, SCROLL_GUTTER]))
+        .width(Length::Fill).height(Length::Fill).into()
+}
+
+pub struct App {
+    core: cosmic::Core,
+    popup: Option<Id>,
+    config: Config,
+    draft: Config,
+    settings_error: Option<String>,
+    settings: bool,
+    section: Section,
+    bluetooth_preview: Option<Mac>,
+    busy: bool,
+    key_session: Option<remote::KeySession>,
+    key_generation: u64,
+    pending_keys: usize,
+    status: String,
+    last_wake: Option<String>,
+    power_feedback: Option<String>,
+    key_feedback: Option<String>,
+    sent_keys: usize,
+    failed_keys: usize,
+    candidates: Vec<Ipv4Addr>,
+    bluetooth_candidates: Vec<bluetooth::Candidate>,
+    pairing: Option<Pairing>,
+    pin: String,
+    german: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Section { Connection, Calls, Advanced }
+
+/// Only preview the previously saved paired device; never auto-select a new one.
+fn preview_bluetooth(candidates: &[bluetooth::Candidate], saved: Option<Mac>) -> Option<Mac> {
+    saved.filter(|mac| candidates.iter().any(|d| d.mac == *mac && d.paired))
+}
+
+#[derive(Clone)]
+pub enum Message {
+    Toggle, Closed(Id), Settings, Ip(String), WifiMac(String), Broadcast(String), BluetoothMac(String),
+    ToggleCalls, ToggleCallMute, ToggleCallPause, InterruptNow,
+    Section(Section), Discover, Discovered(Result<Vec<Ipv4Addr>, String>), Select(Ipv4Addr),
+    Power, PowerDone((bool, Result<String, String>)), Status, Key(Key), KeyDone(u64, Result<String, String>), KeySessionEnded(u64), ProbeBluetooth, Done(Result<String, String>),
+    DiscoverBluetooth, BluetoothDiscovered(Result<Vec<bluetooth::Candidate>, String>), SelectBluetooth(Mac),
+    SaveBluetooth, OpenBluetoothSettings,
+    Pair, PairStarted(Result<Pairing, String>), PairFinished(Result<String, String>), Pin(String), ConfirmPair, CancelPair, Forget,
+}
+
+// Do not expose PINs or pairing identities through UI debug logging.
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NebulaMessage(<redacted>)")
+    }
+}
+
+type AppTask = Task<cosmic::Action<Message>>;
+
+fn german_locale() -> bool {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.is_empty())
+        .is_some_and(|locale| locale.starts_with("de"))
+}
+
+impl App {
+    fn tr(&self, en: &'static str, de: &'static str) -> &'static str {
+        if self.german { de } else { en }
+    }
+
+    fn button<'a>(&self, label: &'static str, message: Message, enabled: bool) -> Element<'a, Message> {
+        let button = widget::button::standard(label);
+        if enabled { button.on_press(message).into() } else { button.into() }
+    }
+
+    fn cancel_pairing(&mut self) {
+        self.pairing = None;
+        self.pin.clear();
+    }
+
+    fn persist_settings(&mut self, normalize: bool) -> bool {
+        match self.draft.save() {
+            Ok(config) => {
+                self.config = config.clone();
+                if normalize { self.draft = config; }
+                self.settings_error = None;
+                true
+            }
+            Err(error) => {
+                self.settings_error = Some(format!("Settings not saved: {error}. Last saved settings remain active."));
+                false
+            }
+        }
+    }
+
+    fn begin_registration(&mut self, ip: Ipv4Addr) -> AppTask {
+        self.settings = true;
+        self.section = Section::Connection;
+        self.busy = true;
+        self.status = "Requesting the Android TV remote registration code…".into();
+        Task::perform(remote::begin_pair(ip), |result| cosmic::Action::App(Message::PairStarted(result)))
+    }
+
+    fn discover_network(&mut self) -> AppTask {
+        self.busy = true;
+        self.candidates.clear();
+        self.status = "Looking for local Android TV Remote v2 services…".into();
+        Task::perform(discovery::discover(), |result| cosmic::Action::App(Message::Discovered(result)))
+    }
+
+    fn network_pair_view(&self) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
+        widget::Column::new().spacing(14)
+            .push(widget::text::title3(self.tr("Register remote", "Fernbedienung registrieren")))
+            .push(widget::text::body(self.tr("Enter the six hexadecimal digits shown on your projector.", "Sechs Hex-Zeichen vom Projektor eingeben.")))
+            .push(widget::text::caption(self.config.ip.as_str()))
+            .push(widget::text_input("ABC123", &self.pin).on_input(Message::Pin))
+            .push(widget::button::suggested(self.tr("Register", "Registrieren"))
+                .on_press_maybe((!self.busy && remote::valid_code(&self.pin)).then_some(Message::ConfirmPair)))
+            .push(self.button(self.tr("Cancel", "Abbrechen"), Message::CancelPair, !self.busy))
+    }
+
+    fn operation(&mut self, future: impl std::future::Future<Output = Result<String, String>> + Send + 'static) -> AppTask {
+        self.busy = true;
+        self.status = self.tr("Working…", "Vorgang läuft…").into();
+        Task::perform(future, |result| cosmic::Action::App(Message::Done(result)))
+    }
+
+    fn ip(&self) -> Result<Ipv4Addr, String> {
+        local_ip(&self.config.ip)
+    }
+
+    fn fail(&mut self, error: String) -> AppTask {
+        self.status = error;
+        Task::none()
+    }
+
+    fn take_keys(&mut self) -> Option<remote::KeySession> {
+        if self.pending_keys > 0 { self.failed_keys = self.failed_keys.saturating_add(self.pending_keys); self.key_feedback = Some("Remote closed; pending key delivery cancelled or unconfirmed.".into()); }
+        self.key_generation = self.key_generation.wrapping_add(1);
+        self.pending_keys = 0;
+        self.key_session.take()
+    }
+
+    fn stop_keys(&mut self) {
+        drop(self.take_keys());
+    }
+
+    fn start_keys(&mut self, ip: Ipv4Addr) -> AppTask {
+        if self.key_session.is_some() { return Task::none(); }
+        let (session, worker) = remote::KeySession::new(ip);
+        self.key_session = Some(session);
+        let generation = self.key_generation;
+        Task::perform(worker, move |_| cosmic::Action::App(Message::KeySessionEnded(generation)))
+    }
+
+    fn prepare_remote(&mut self) -> AppTask {
+        if self.settings || self.busy || self.pairing.is_some() || self.popup.is_none() {
+            return Task::none();
+        }
+        match self.ip() {
+            Ok(ip) if remote::has_identity(ip) => self.start_keys(ip),
+            _ => Task::none(),
+        }
+    }
+
+    fn queue_key(&mut self, ip: Ipv4Addr, key: Key) -> AppTask {
+        let mut tasks = vec![self.start_keys(ip)];
+        if let Some(session) = self.key_session.as_ref() {
+            match session.enqueue(key) {
+                Ok(reply) => {
+                    self.pending_keys += 1;
+                    let generation = self.key_generation;
+                    tasks.push(Task::perform(async move {
+                        reply.await.unwrap_or_else(|_| Err("Remote session ended; key outcome may be unknown.".into()))
+                    }, move |result| cosmic::Action::App(Message::KeyDone(generation, result))));
+                }
+                Err(error) => { self.failed_keys = self.failed_keys.saturating_add(1); self.key_feedback = Some(error.clone()); self.status = error; },
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn remote_view(&self) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
+        let available = !self.busy && self.pairing.is_none();
+        let paired = self.ip().is_ok_and(remote::has_identity);
+        crate::remote_ui::view(available, self.pending_keys == 0, paired, Mac::parse(&self.config.bluetooth_mac).is_ok() || !self.config.wifi_mac.is_empty() || paired, self.ip().is_ok(), self.german, self.power_feedback.clone(), self.key_feedback.clone(), self.pending_keys, self.sent_keys, self.failed_keys)
+    }
+
+    fn settings_action<'a>(&self, control: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+        widget::container(control).width(Length::Fill)
+            .align_x(cosmic::iced::alignment::Horizontal::Right).into()
+    }
+
+    fn settings_view(&self) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
+        let available = !self.busy && self.pairing.is_none();
+        let tab = |label, section| {
+            let b = if self.section == section { widget::button::suggested(label) } else { widget::button::standard(label) };
+            b.width(Length::Fill).on_press_maybe(available.then_some(Message::Section(section)))
+        };
+        let heading = widget::Row::new().spacing(6).width(Length::Fill)
+            .push(tab(self.tr("Connection", "Verbindung"), Section::Connection))
+            .push(tab(self.tr("Calls", "Anrufe"), Section::Calls))
+            .push(tab(self.tr("Advanced", "Erweitert"), Section::Advanced));
+        let content = match self.section {
+            Section::Connection => self.connection_view(available),
+            Section::Calls => self.calls_view(available),
+            Section::Advanced => self.advanced_view(available),
+        };
+        widget::Column::new().spacing(12).width(Length::Fill).height(Length::Fill)
+            .push(inset(widget::Row::new().spacing(8).align_y(cosmic::iced::Alignment::Center)
+                .push(widget::text::title3(self.tr("Projector setup", "Projektor einrichten")).width(Length::Fill))
+                .push(self.button(self.tr("← Remote", "← Fernbedienung"), Message::Settings, available))))
+            .push(inset(heading))
+            .push(inset(widget::divider::horizontal::default()))
+            .push(settings_scroll(content.width(Length::Fill)))
+            .push(inset(widget::divider::horizontal::default()))
+            .push(inset(widget::text::caption(self.tr("Valid settings save automatically.", "Gültige Einstellungen werden automatisch gespeichert."))))
+    }
+
+    fn connection_view(&self, available: bool) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
+        let saved = self.ip().ok();
+        let paired = saved.is_some_and(remote::has_identity);
+        let mut column = widget::Column::new().spacing(12).width(Length::Fill);
+        column = column
+            .push(widget::text::heading(self.tr("1. Network connection", "1. Netzwerkverbindung")))
+            .push(widget::text::caption(self.tr("Projector IPv4 address", "IPv4-Adresse des Projektors")))
+            .push(widget::text_input("192.168.1.20", &self.draft.ip).width(Length::Fill).on_input(Message::Ip))
+            .push(self.settings_action(self.button(self.tr("Find projector on Wi-Fi", "Projektor im WLAN suchen"), Message::Discover, available)));
+        if !self.candidates.is_empty() {
+            let labels: Vec<String> = self.candidates.iter().map(ToString::to_string).collect();
+            let selected = self.candidates.iter().position(|ip| Some(*ip) == saved);
+            if available {
+                let addresses = self.candidates.clone();
+                column = column.push(widget::dropdown(labels, selected, move |index| Message::Select(addresses[index])));
+            }
+        }
+        column = column
+            .push(widget::text::caption(if paired { self.tr("Network remote: pairing identity saved", "Netzwerkfernbedienung: Kopplung gespeichert") } else { self.tr("Network remote: not registered", "Netzwerkfernbedienung: nicht registriert") }))
+            .push(self.settings_action(widget::button::suggested(self.tr("Register remote", "Fernbedienung registrieren"))
+                .on_press_maybe((available && saved.is_some() && !paired).then_some(Message::Pair))))
+            .push(widget::divider::horizontal::default())
+            .push(widget::text::heading(self.tr("2. Bluetooth (optional)", "2. Bluetooth (optional)")))
+            .push(widget::text::caption(self.tr("Pair the projector in COSMIC Bluetooth settings, then choose the existing paired device here. Network registration is separate.", "Projektor in den COSMIC-Bluetooth-Einstellungen koppeln und hier das bereits gekoppelte Gerät auswählen. Netzwerkregistrierung ist unabhängig.")))
+            .push(self.settings_action(self.button(self.tr("Open Bluetooth settings", "Bluetooth-Einstellungen öffnen"), Message::OpenBluetoothSettings, available)))
+            .push(self.settings_action(self.button(self.tr("Refresh paired devices", "Gekoppelte Geräte aktualisieren"), Message::DiscoverBluetooth, available)));
+        if !self.bluetooth_candidates.is_empty() {
+            let labels: Vec<String> = self.bluetooth_candidates.iter().map(|candidate| candidate.label()).collect();
+            let selected = self.bluetooth_candidates.iter().position(|candidate| Some(candidate.mac) == self.bluetooth_preview);
+            if available {
+                let addresses: Vec<Mac> = self.bluetooth_candidates.iter().map(|candidate| candidate.mac).collect();
+                column = column.push(widget::dropdown(labels, selected, move |index| Message::SelectBluetooth(addresses[index])));
+            }
+        }
+        let target = self.bluetooth_preview;
+        if let Some(mac) = target {
+            column = column.push(widget::text::caption(format!("{}: {mac}", self.tr("Selected target", "Ausgewähltes Gerät"))));
+        }
+        if !self.config.bluetooth_mac.is_empty() {
+            column = column.push(widget::text::caption(format!("{}: {}", self.tr("Saved Bluetooth target", "Gespeichertes Bluetooth-Gerät"), self.config.bluetooth_mac)));
+        }
+        column
+            .push(widget::button::suggested(self.tr("Use selected paired device", "Gekoppeltes Gerät verwenden"))
+                .width(Length::Fill).on_press_maybe((available && target.is_some()).then_some(Message::SaveBluetooth)))
+            .push(widget::text::caption(self.tr("Bluetooth is optional and only used for experimental wake. Pairing and connection management belong to COSMIC.", "Bluetooth ist optional und dient nur dem experimentellen Aufwecken. Kopplung und Verbindungsverwaltung erfolgen über COSMIC.")))
+    }
+
+    fn calls_view(&self, available: bool) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
+        let enabled = available && self.draft.call_enabled;
+        widget::Column::new().spacing(12).width(Length::Fill)
+            .push(widget::settings::section()
+                .title(self.tr("Incoming calls", "Eingehende Anrufe"))
+                .add(widget::settings::item::builder(self.tr("Call interruption", "Anrufunterbrechung"))
+                    .toggler_maybe(self.draft.call_enabled, available.then_some(|_| Message::ToggleCalls)))
+                .add(widget::settings::item::builder(self.tr("Pause playback", "Wiedergabe pausieren"))
+                    .toggler_maybe(self.draft.call_pause, enabled.then_some(|_| Message::ToggleCallPause)))
+                .add(widget::settings::item::builder(self.tr("Mute sound", "Ton stummschalten"))
+                    .toggler_maybe(self.draft.call_mute, enabled.then_some(|_| Message::ToggleCallMute))))
+            .push(widget::text::caption(self.tr("Uses local KDE Connect ringing notifications. No automatic wake or resume. Mute requires a known unmuted state. Trusted LAN only.", "Nutzt lokale KDE-Connect-Anrufbenachrichtigungen. Kein automatisches Aufwecken oder Fortsetzen. Stummschaltung nur bei bekanntem Tonstatus. Nur vertrauenswürdiges LAN.")))
+            .push(self.settings_action(self.button(self.tr("Test pause and mute", "Pause und Stumm testen"), Message::InterruptNow, available && self.ip().is_ok_and(remote::has_identity))))
+    }
+
+    fn advanced_view(&self, available: bool) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
+        widget::Column::new().spacing(12).width(Length::Fill)
+            .push(widget::text::heading(self.tr("Wake-on-WLAN", "Wake-on-WLAN")))
+            .push(widget::text::caption(self.tr("Wi-Fi MAC override (blank = automatic)", "WLAN-MAC überschreiben (leer = automatisch)")))
+            .push(widget::text_input("Automatic / optional", &self.draft.wifi_mac).width(Length::Fill).on_input(Message::WifiMac))
+            .push(widget::text::caption(self.tr("IPv4 broadcast destination", "IPv4-Broadcast-Adresse")))
+            .push(widget::text_input("255.255.255.255", &self.draft.broadcast).width(Length::Fill).on_input(Message::Broadcast))
+            .push_maybe(self.last_wake.as_ref().map(|report| widget::Column::new().spacing(4)
+                .push(widget::text::caption(self.tr("Last wake attempt", "Letzter Aufweckversuch")))
+                .push(widget::text::body(report.as_str()))))
+            .push(widget::divider::horizontal::default())
+            .push(widget::text::heading(self.tr("Bluetooth diagnostics", "Bluetooth-Diagnose")))
+            .push(widget::text::caption(self.tr("Manual Bluetooth address", "Manuelle Bluetooth-Adresse")))
+            .push(widget::text_input("AA:BB:CC:DD:EE:FF", &self.draft.bluetooth_mac).width(Length::Fill).on_input(Message::BluetoothMac))
+            .push(widget::text::caption(self.tr("Bluetooth pairing does not establish a proprietary remote-control protocol.", "Bluetooth-Kopplung stellt kein proprietäres Fernbedienungsprotokoll her.")))
+            .push(self.settings_action(self.button(self.tr("Connect & inspect Nebula BLE", "Nebula-BLE verbinden & prüfen"), Message::ProbeBluetooth, available && Mac::parse(&self.config.bluetooth_mac).is_ok())))
+            .push(widget::text::caption(self.tr("Experimental: connect to the saved paired device and resolve GATT services. May activate audio profiles; leaves the device connected. No power command is sent.", "Experimentell: Gespeichertes gekoppeltes Gerät verbinden und GATT-Dienste ermitteln. Audioprofile können aktiviert werden; Verbindung bleibt bestehen. Kein Einschaltbefehl.")))
+            .push(widget::text::caption(self.tr("Power checks the registered network remote first. If unavailable, wake may use the saved paired Bluetooth device, then recheck the network or try WoWLAN if Bluetooth fails. Bluetooth may activate audio profiles.", "Ein / Aus prüft zuerst die registrierte Netzwerkfernbedienung. Falls nicht verfügbar, kann Aufwecken Bluetooth nutzen, das Netzwerk erneut prüfen oder bei Bluetooth-Fehler WoWLAN versuchen. Audioprofile können aktiviert werden.")))
+            .push(widget::divider::horizontal::default())
+            .push(widget::text::heading(self.tr("Network pairing", "Netzwerkkopplung")))
+            .push(self.settings_action(self.button(self.tr("Re-register remote", "Fernbedienung neu registrieren"), Message::Pair, available && self.ip().is_ok())))
+            .push(self.settings_action(self.button(self.tr("Forget local key", "Schlüssel löschen"), Message::Forget, available && self.ip().is_ok_and(remote::has_identity))))
+            .push(widget::text::caption(self.tr("Use only on a trusted LAN. Re-register legacy pairings for certificate pinning.", "Nur im vertrauenswürdigen LAN nutzen. Ältere Kopplungen für Zertifikatsprüfung erneuern.")))
+    }
+
+}
+
+impl cosmic::Application for App {
+    type Executor = cosmic::executor::Default;
+    type Flags = ();
+    type Message = Message;
+    const APP_ID: &'static str = "com.gpkvt.CosmicNebulaApplet";
+
+    fn core(&self) -> &cosmic::Core { &self.core }
+    fn core_mut(&mut self) -> &mut cosmic::Core { &mut self.core }
+
+    fn init(core: cosmic::Core, _: ()) -> (Self, AppTask) {
+        let (config, settings_error) = match Config::load() {
+            Ok(config) => (config, None),
+            Err(error) => (Config::default(), Some(format!("Cannot load saved settings: {error}"))),
+        };
+        let status = String::new();
+        let settings = !local_ip(&config.ip).is_ok_and(remote::has_identity) && config.wifi_mac.is_empty() && Mac::parse(&config.bluetooth_mac).is_err();
+        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, section: Section::Connection, bluetooth_preview: None, busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, power_feedback: None, key_feedback: None, sent_keys: 0, failed_keys: 0, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        self.core.applet.icon_button("video-display-symbolic").on_press(Message::Toggle).into()
+    }
+
+    fn view_window(&self, id: Id) -> Element<'_, Message> {
+        if self.popup != Some(id) { return widget::text("").into(); }
+        let content: Element<'_, Message> = if !self.settings && self.pairing.is_none() {
+            // Fixed-width card and footer inside a full-width centered viewport.
+            // The overlay scrollbar lives in the outer margin, not the card.
+            widget::scrollable(widget::container(self.remote_view())
+                .center_x(Length::Fill))
+                .width(Length::Fill).height(Length::Fill).into()
+        } else {
+            let mut layout = widget::Column::new().spacing(6)
+                .width(Length::Fill).height(Length::Fill);
+            if let Some(error) = &self.settings_error {
+                layout = layout.push(widget::container(widget::scrollable(inset(widget::text::body(error.as_str())))
+                    .width(Length::Fill).height(Length::Shrink)).max_height(70.0));
+            }
+            if !self.status.is_empty() {
+                layout = layout.push(widget::container(widget::scrollable(inset(widget::text::body(self.status.as_str())))
+                    .width(Length::Fill).height(Length::Shrink)).max_height(100.0))
+                    .push(inset(widget::divider::horizontal::default()));
+            }
+            if self.pairing.is_some() {
+                layout = layout.push(settings_scroll(self.network_pair_view().width(Length::Fill)));
+            } else {
+                layout = layout.push(self.settings_view());
+            }
+            layout.into()
+        };
+        // Apply exactly the same outer geometry for every screen.
+        self.core.applet.popup_container(widget::container(content)
+            .width(Length::Fill).height(Length::Fill).padding(POPUP_PADDING))
+            .limits(popup_limits()).into()
+    }
+
+    fn update(&mut self, message: Message) -> AppTask {
+        match message {
+            Message::Toggle => {
+                if let Some(id) = self.popup.take() {
+                    self.stop_keys();
+                    self.cancel_pairing();
+                    return destroy_popup(id);
+                }
+                let Some(parent) = self.core.main_window_id() else { return Task::none(); };
+                let id = Id::unique();
+                self.popup = Some(id);
+                let mut settings = self.core.applet.get_popup_settings(parent, id, Some((POPUP_WIDTH as u32, POPUP_HEIGHT as u32)), None, None);
+                settings.positioner.size_limits = popup_limits();
+                settings.positioner.constraint_adjustment |= 1 << 5;
+                return Task::batch([get_popup(settings), self.prepare_remote()]);
+            }
+            Message::Closed(id) => {
+                if self.popup == Some(id) { self.popup = None; self.stop_keys(); self.cancel_pairing(); }
+            }
+            Message::KeyDone(generation, result) => {
+                if generation == self.key_generation {
+                    self.pending_keys = self.pending_keys.saturating_sub(1);
+                    match result {
+                        Ok(report) => { self.sent_keys = self.sent_keys.saturating_add(1); self.status = report; }
+                        Err(error) => { self.failed_keys = self.failed_keys.saturating_add(1); self.key_feedback = Some(error.clone()); self.status = error; }
+                    }
+                }
+            }
+            Message::KeySessionEnded(generation) => {
+                if generation == self.key_generation {
+                    self.stop_keys();
+                }
+            }
+            Message::PowerDone((wake, result)) => {
+                self.busy = false;
+                let report = result.unwrap_or_else(|error| error);
+                if wake { self.last_wake = Some(report.clone()); }
+                self.power_feedback = Some(report.clone());
+                self.status = report;
+            }
+            Message::Done(result) => {
+                self.busy = false;
+                self.status = result.unwrap_or_else(|error| error);
+            }
+            Message::Discovered(result) => {
+                self.busy = false;
+                match result {
+                    Ok(candidates) => {
+                        self.candidates = candidates;
+                        self.status = if self.candidates.is_empty() { "No Remote v2 services discovered. Enter the IP manually.".into() } else { "Select the correct projector; valid settings are saved automatically.".into() };
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+            Message::BluetoothDiscovered(result) => {
+                self.busy = false;
+                match result {
+                    Ok(devices) => {
+                        self.bluetooth_candidates = devices;
+                        self.bluetooth_preview = preview_bluetooth(&self.bluetooth_candidates, Mac::parse(&self.config.bluetooth_mac).ok());
+                        self.status = if self.bluetooth_candidates.is_empty() { "No unambiguous paired Bluetooth devices found. Manage pairing in COSMIC settings, then refresh.".into() } else { "Select the paired projector, then choose Use selected paired device.".into() };
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+            Message::PairStarted(result) => {
+                self.busy = false;
+                match result {
+                    Ok(pairing) if self.popup.is_some() && self.settings => {
+                        self.pairing = Some(pairing);
+                        self.status = "Pairing requested; check the projector screen.".into();
+                    }
+                    Ok(_) => self.status = "Pairing cancelled.".into(),
+                    Err(error) => self.status = error,
+                }
+            }
+            Message::PairFinished(result) => {
+                self.busy = false;
+                match result {
+                    Ok(message) => { self.status = message; self.settings = false; return self.prepare_remote(); }
+                    Err(error) => { self.status = error; self.settings = true; self.section = Section::Connection; }
+                }
+            }
+            _ if self.busy => {}
+            Message::Pin(pin) if self.pairing.is_some() => {
+                if pin.len() <= 6 && pin.bytes().all(|b| b.is_ascii_hexdigit()) { self.pin = pin; }
+            }
+            Message::ConfirmPair if self.pairing.is_some() && remote::valid_code(&self.pin) => {
+                if let Some(pairing) = self.pairing.take() {
+                    let pin = std::mem::take(&mut self.pin);
+                    self.busy = true;
+                    self.status = "Registering remote…".into();
+                    return Task::perform(pairing.finish(pin), |result| cosmic::Action::App(Message::PairFinished(result)));
+                }
+            }
+            Message::CancelPair => { self.cancel_pairing(); self.status = "Pairing cancelled.".into(); }
+            _ if self.pairing.is_some() => {}
+            Message::Settings => { self.stop_keys(); self.settings = !self.settings; self.section = Section::Connection; return self.prepare_remote(); }
+            Message::Section(section) => { self.section = section; }
+            Message::Ip(ip) => { self.draft.ip = ip; self.persist_settings(false); }
+            Message::WifiMac(mac) => { self.draft.wifi_mac = mac; self.persist_settings(false); }
+            Message::Broadcast(destination) => { self.draft.broadcast = destination; self.persist_settings(false); }
+            Message::BluetoothMac(mac) => { self.bluetooth_preview = None; self.draft.bluetooth_mac = mac; self.persist_settings(false); }
+            Message::SelectBluetooth(mac) => {
+                self.bluetooth_preview = Some(mac);
+                self.status = "Paired device selected; saved target unchanged until confirmed.".into();
+            }
+            Message::DiscoverBluetooth => {
+                self.busy = true;
+                self.bluetooth_candidates.clear();
+                self.bluetooth_preview = None;
+                self.status = "Reading existing paired Bluetooth devices…".into();
+                return Task::perform(bluetooth::paired_devices(), |result| cosmic::Action::App(Message::BluetoothDiscovered(result)));
+            }
+            Message::Select(ip) => {
+                self.draft.ip = ip.to_string();
+                self.persist_settings(false);
+            }
+            Message::ToggleCalls => { self.draft.call_enabled = !self.draft.call_enabled; self.persist_settings(false); }
+            Message::ToggleCallMute => { self.draft.call_mute = !self.draft.call_mute; self.persist_settings(false); }
+            Message::ToggleCallPause => { self.draft.call_pause = !self.draft.call_pause; self.persist_settings(false); }
+            Message::InterruptNow => {
+                let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
+                return self.operation(remote::interrupt(ip, self.config.call_pause, self.config.call_mute));
+            }
+            Message::Discover => return self.discover_network(),
+            Message::Power => {
+                if self.pending_keys != 0 || self.settings || self.popup.is_none() { return Task::none(); }
+                let keys = self.take_keys();
+                self.busy = true;
+                self.power_feedback = Some(self.tr("Checking power…", "Prüfe Gerätestatus…").into());
+                let config = self.config.clone();
+                return Task::perform(async move {
+                    if let Some(keys) = keys { keys.shutdown().await; }
+                    remote::toggle_power(config).await
+                }, |result| cosmic::Action::App(Message::PowerDone(result)));
+            }
+            Message::Status => {
+                if self.pending_keys != 0 { return Task::none(); }
+                let keys = self.take_keys();
+                self.settings = true;
+                self.section = Section::Advanced;
+                let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
+                return self.operation(async move {
+                    if let Some(keys) = keys { keys.shutdown().await; }
+                    remote::status(ip).await
+                });
+            }
+            Message::Key(key) => {
+                if self.settings || self.popup.is_none() { return Task::none(); }
+                let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
+                return self.queue_key(ip, key);
+            }
+            Message::OpenBluetoothSettings => {
+                return self.operation(async {
+                    let mut child = tokio::process::Command::new("cosmic-settings").arg("bluetooth").spawn()
+                        .map_err(|error| format!("Cannot open COSMIC Bluetooth settings: {error}"))?;
+                    tokio::spawn(async move { let _ = child.wait().await; });
+                    Ok("Manage pairing in COSMIC Bluetooth settings, then refresh paired devices.".into())
+                });
+            }
+            Message::SaveBluetooth => {
+                let Some(mac) = self.bluetooth_preview.filter(|mac| self.bluetooth_candidates.iter().any(|d| d.mac == *mac && d.paired)) else {
+                    return self.fail("Refresh and select an existing paired projector first.".into());
+                };
+                self.draft.bluetooth_mac = mac.to_string();
+                if self.persist_settings(true) {
+                    self.status = "Existing Bluetooth target saved; system pairing unchanged.".into();
+                } else {
+                    self.draft.bluetooth_mac = self.config.bluetooth_mac.clone();
+                }
+            }
+            Message::ProbeBluetooth => {
+                let mac = match Mac::parse(&self.config.bluetooth_mac) { Ok(mac) => mac, Err(error) => return self.fail(error) };
+                return self.operation(bluetooth::probe(mac));
+            }
+            Message::Pair => {
+                let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
+                if !self.persist_settings(true) { return self.fail("Correct the unsaved settings before registration.".into()); }
+                return self.begin_registration(ip);
+            }
+            Message::Forget => {
+                self.status = match self.ip().and_then(remote::forget_identity) {
+                    Ok(()) => "Local identity removed. Remove the old remote from the TV separately if desired.".into(),
+                    Err(error) => error,
+                };
+            }
+            Message::Pin(_) | Message::ConfirmPair => {}
+        }
+        Task::none()
+    }
+
+    fn on_close_requested(&self, id: Id) -> Option<Message> { Some(Message::Closed(id)) }
+    fn style(&self) -> Option<cosmic::iced::theme::Style> { Some(cosmic::applet::style()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn candidate(address: &str) -> bluetooth::Candidate {
+        bluetooth::Candidate { mac: Mac::parse(address).unwrap(), name: "test".into(), paired: true }
+    }
+    #[test]
+    fn popup_limits_match_the_remote_design() {
+        let limits = popup_limits();
+        assert_eq!(limits.min().width, POPUP_WIDTH);
+        assert_eq!(limits.max().width, POPUP_WIDTH);
+        assert_eq!(limits.min().height, POPUP_HEIGHT);
+        assert_eq!(limits.max().height, POPUP_HEIGHT);
+        // Keep the 8px native overlay scrollbar outside the centered card.
+        let side_margin = (POPUP_WIDTH - 2.0 * f32::from(POPUP_PADDING)
+            - crate::remote_ui::REMOTE_CARD_WIDTH) / 2.0;
+        assert!(side_margin >= 8.0);
+        assert!(SCROLL_GUTTER >= 8 + 8);
+    }
+    #[test]
+    fn only_existing_saved_pairing_is_previewed() {
+        let devices = vec![candidate("02:00:00:00:00:01"), candidate("02:00:00:00:00:02")];
+        assert_eq!(preview_bluetooth(&devices, None), None);
+        assert_eq!(preview_bluetooth(&devices, Some(devices[1].mac)), Some(devices[1].mac));
+        assert_eq!(preview_bluetooth(&[], Some(devices[1].mac)), None);
+        assert_eq!(preview_bluetooth(&devices, Mac::parse("02:00:00:00:00:03").ok()), None);
+    }
+}

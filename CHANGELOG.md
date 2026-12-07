@@ -1,0 +1,80 @@
+# Changelog
+
+## Unreleased
+
+- Align three equal-width remote columns with Back/Home/Focus; add matching volume and program rockers, icon-only mute and TV settings, and replace unused Menu and Stop with standard Android Focus and TV Input keys. Program, focus and input handling remain device/app dependent.
+
+- Prepare the registered network session when the remote opens, allow full cold handshakes, increase the bounded FIFO to 64 keys, retry only demonstrably unsent keys, and preserve independently queued presses after errors. Show sent/pending/failed counts and persistent delivery diagnostics without shifting remote controls. Add transport tests for repeated frames and connection closure before or after a key write begins.
+- Remove unused separate Wake/Standby key variants and the obsolete generic Bluetooth operation dispatch. Share pinned wake verification across transports, recheck unconfirmed BACK without replay, and close the interactive connection before power/status actions. Retain the explicitly invoked research CLI separately.
+
+- Use Android TV BACK (keycode 4) for the projector's network wake action when authenticated standby is reported, based on the observed BACK wake trigger. Confirm power via the remote and never send BACK as a wake action when power is on or unknown.
+
+- Delegate Bluetooth discovery, pairing and authentication to COSMIC Settings. Remove the applet-owned BlueZ agent and pairing UI; select only an explicitly confirmed existing paired device, preserve saved targets and network PIN identities, and retain explicit wake/diagnostic access to the saved projector.
+
+- Use an already authenticated network session for standby or explicit WAKEUP without requiring Bluetooth; allow the normal network handshake timeout and preserve network and Bluetooth diagnostics. If Bluetooth wake fails, recheck the network and otherwise attempt the existing validated WoWLAN path without changing pairings.
+
+- Combine wake and standby into a single remote power control; select standby only on a fresh pinned power-on report, verify the outcome, and allow one retry only after a successful send and a fresh still-on report. Keep unknown power distinct from standby and show power-operation feedback in the remote view.
+
+- Add native COSMIC applet with manually configured Wi-Fi and Bluetooth addresses.
+- Add standard UDP wake packet and explicit Android TV Remote v2 wake/sleep and remote keys.
+- Add local mDNS discovery, on-screen PIN pairing and private per-address identity files.
+- Add network status checks and BlueZ device inspection, connect/disconnect, and exposed battery/GATT service diagnostics.
+- Add unit tests, GitHub Actions checks, desktop entry, icon, and Makefile-based installation.
+
+- Vendor the MIT-licensed Android TV Remote v2 module to resolve an incompatible time dependency pin.
+
+- Add opt-in incoming-call interruption using local KDE Connect notifications and generic Android TV pause/mute keys; no additional phone connection.
+- Include missing tracing dependency in the vendored protocol module.
+
+
+- Prefer the explicit paired Android TV wake command; fall back to a manually supplied or automatically learned Wi-Fi MAC.
+- Learn randomized MACs after pinned remote connections, validate local routes and neighbour state, and expire the private cache after 30 days. Existing pairings must be renewed to enable automatic learning.
+- Pin the server certificate on new PIN pairings and reject certificate changes.
+
+- Add in-applet Bluetooth discovery and explicit pairing with the existing BlueZ authentication agent; allow selected or manually entered Bluetooth addresses to be used before saving settings.
+
+- Keep operation status visible while scrolling, use a Bluetooth device dropdown, and distinguish BlueZ authentication failures in pairing feedback.
+
+- Use the maintained AWS-LC rustls provider for remote TLS, replacing the deprecated ring provider without changing PIN pairing or certificate pinning.
+
+- Request a restart of the invoking user's running, COSMIC-panel-managed Nebula applets after successful installation; add a standalone restart target and opt-out.
+
+- Persist valid settings and device selections immediately, preserve the last valid configuration on invalid edits, and report persistence errors without overwriting corrupt settings.
+- Handle Bluetooth authentication directly with a temporary, device-scoped BlueZ agent, explicit user confirmation/PIN entry, cancellation and verified paired-address persistence.
+
+- Route manually configured wake MACs through the validated local subnet when an IP is saved, report source and destination, and add an explicit magic-packet-only wake action and CLI diagnostic.
+
+- Redesign the taller popup with remote-style key spacing, a centered directional pad, a vertical volume group, dedicated playback controls, and grouped Connection/Calls/Advanced settings. Use native COSMIC widgets with isolated geometry-only styling for the circular directional group, rounded card, pill-shaped buttons and grouped volume controls. Preserve theme colors and native interaction states, and apply the taller popup to the remote as well as setup.
+- Preview the first Bluetooth scan result (preserve a matching saved selection), require explicit confirmation before pairing, and guide Bluetooth pairing directly into network registration with a dedicated PIN screen. Remove redundant Save/Connect/Disconnect controls from setup.
+
+- Match popup autosize and Wayland positioner limits, size to content rather than a fixed height, and avoid reserving blank status space. Simplify the volume group into a two-part rocker with larger plus/minus labels and no surrounding pill.
+
+- Reuse a short-lived authenticated remote session with a bounded FIFO of explicit key presses, expire stale input and discard pending commands on errors or closing the popup. Keep diagnostics in settings and remove the remote status banner.
+- Consolidate wake into one direct magic-packet button. Use a fresh, state-guarded single POWER press for standby instead of SLEEP, without retries or wake toggles.
+
+- Center the remote card and footer in the full popup width, and align the volume rocker, Mute and TV settings in shared equal-height rows.
+- Send saved-settings wake packets to validated UDP ports 9 and 7 on the configured subnet broadcast (also limited broadcast in automatic mode); report rejected routes and individual transmission failures, retain the last wake attempt in Advanced settings, and keep the existing learned-MAC safeguards.
+
+- Keep settings and pairing screens at a stable preferred height with scrollable content, pinned settings navigation and autosave footer, equal-width tabs, native right-aligned switch rows and consistent form/action alignment.
+
+- Begin evidence-backed Nebula BLE support: model the observed logical power press/release, add explicit saved-paired-device connection/GATT capability probing with service ownership verification, and expose the probe in Advanced settings and the CLI. Keep wire writes disabled pending validated framing.
+
+- Route Wake to an explicit connection attempt on the saved paired Bluetooth address when configured; if the registered network remote becomes available, send at most one explicit WAKEUP key and report observed state. Retain direct WoWLAN for configurations without Bluetooth and the existing CLI. Add --wake-bluetooth; do not send speculative GATT writes or toggles.
+
+- Use the non-deprecated zbus OwnedObjectPath re-export for Nebula BLE GATT inspection.
+
+- Use identical preferred popup geometry in remote, settings and authentication views. Center the remote card and its inner controls, and reserve symmetric padding and scrollbar gutters in settings without changing button sizes or commands.
+
+- Add CLI-only wake method discovery using the existing saved Bluetooth pairing and pinned network identity. Test bounded non-toggle wake hypotheses, verify reported power and report the first candidate; keep single POWER experiments explicitly separate.
+
+- Allow wake research with the existing Bluetooth pairing alone when a network identity is absent or invalid; skip unsupported network methods and use explicit physical confirmation instead of claiming automatic power verification.
+
+- Resolve Bluetooth devices by their current BlueZ Address property rather than object-path suffix; require the existing applet configuration for wake research, print its path and allow explicit session-only selection of an already paired device if the saved address is stale.
+
+- Restrict wake research to the applet's saved Bluetooth target, remove the unrelated system-pairing fallback, and keep dropdown selections pending until pairing succeeds. Document shared BlueZ bond ownership versus private network registration.
+
+- Remove the wake CLI's redundant Bluetooth pairing preflight and share the applet's typed BlueZ property reader for actual commands. Keep the saved target and pairing unchanged.
+
+- Access the saved Bluetooth target directly and reuse one paired research session, with bounded exact-address refresh if necessary. Stop on transport preparation failure. Remove interactive wake confirmations; distinguish authenticated power on from an automatically observed, unverified network-online transition.
+
+Hardware wake, remote and Bluetooth interoperability are not yet verified.
