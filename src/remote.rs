@@ -488,6 +488,8 @@ async fn standby_on(ip: Ipv4Addr, mut remote: AndroidTvRemote, expected: Option<
 
 /// Explicitly armed timer: verify the same PIN-bound target and reuse only
 /// the standby path. Already asleep or unknown never authorizes a wake.
+/// Ok means authenticated standby was explicitly reported; the notebook
+/// power action relies on that contract. Unknown or still-on must be Err.
 pub async fn timed_standby(ip: Ipv4Addr, pin: [u8; 32]) -> Result<String, String> {
     let remote = connect_power_for(ip, Some(pin)).await?;
     standby_on(ip, remote, Some(pin)).await

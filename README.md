@@ -118,6 +118,8 @@ Input and program keys use standard Android keycodes; the projector or foregroun
 
 Open **Timer** below the remote and select 15, 30, 45, 60, 90 or 120 minutes. An active timer is marked by **Timer •**; reopen the menu to see the remaining time or cancel it. Choosing a new duration replaces the previous timer.
 
+Before selecting a duration, choose the notebook action: **Keep on** (default), **Suspend** or **Shut down**. The duration button arms both actions together; changing the selection alone does not alter an already armed timer. Save your work before arming notebook shutdown. The notebook action is requested through systemd-logind only after the original projector explicitly reports standby (including if it is already asleep). If standby is unconfirmed or the projector cannot be reached, no notebook power request is made. Local authorization and inhibitors may prevent the notebook action; no sudo, forced shutdown or retries are used. This does not change independent system idle/lid policies.
+
 The timer runs with the popup closed but requires the applet to remain running and the computer to be awake. It is not persisted across applet restarts. Manual Power, changing the saved network address, re-registering or forgetting the identity cancels the timer. If another remote operation is active at expiry, standby waits until that operation finishes. Standby uses only the original PIN-bound network target; it never wakes a projector that is already in standby or whose power state is unknown. The result appears in **Settings → Diag**.
 
 ### Power behavior

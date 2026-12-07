@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add optional notebook suspend or shutdown to the sleep timer (default: keep on). Request normal logind power actions only after confirmed standby of the original projector; fail closed on unknown state or transport errors, without forced power changes or retries. Add mocked sequencing and failure regression tests.
+
 - Add a native sleep-timer menu with 15–120 minute presets, remaining time, cancellation and an active indicator. Reuse verified standby for the original pinned projector only, without wake fallbacks; retain results in Diag and cancel on manual power or network identity changes.
 
 - Separate COSMIC Connect notification-based interruption from optional standard KDE Connect journal-based interruption/restoration. Remove COSMIC Connect's call-end latch and logging requirement; accept consecutive verified calls without caller-based or timed suppression. Ignore missed calls in both integrations. Detect standard KDE Connect using its actual telephony/pausemusic log messages and authenticate the daemon PID. Document required plugin settings and logging.

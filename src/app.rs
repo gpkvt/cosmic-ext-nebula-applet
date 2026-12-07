@@ -30,12 +30,76 @@ fn settings_scroll<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, 
 
 const SLEEP_MINUTES: [u64; 6] = [15, 30, 45, 60, 90, 120];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotebookAction {
+    #[default]
+    KeepOn,
+    Suspend,
+    Shutdown,
+}
+
+impl NotebookAction {
+    fn method(self) -> Option<&'static str> {
+        match self {
+            Self::KeepOn => None,
+            Self::Suspend => Some("Suspend"),
+            Self::Shutdown => Some("PowerOff"),
+        }
+    }
+
+    fn label(self, german: bool) -> &'static str {
+        match (self, german) {
+            (Self::KeepOn, false) => "Keep on",
+            (Self::Suspend, false) => "Suspend",
+            (Self::Shutdown, false) => "Shut down",
+            (Self::KeepOn, true) => "Anlassen",
+            (Self::Suspend, true) => "Standby",
+            (Self::Shutdown, true) => "Ausschalten",
+        }
+    }
+}
+
+// Use the existing D-Bus dependency and normal logind authorization. Never
+// elevate privileges, force power changes, prompt unattended, or retry.
+async fn request_notebook_action(action: NotebookAction) -> Result<(), String> {
+    let Some(method) = action.method() else { return Ok(()); };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let connection = zbus::Connection::system().await.map_err(|e| e.to_string())?;
+        let manager = zbus::Proxy::new(&connection, "org.freedesktop.login1",
+            "/org/freedesktop/login1", "org.freedesktop.login1.Manager")
+            .await.map_err(|e| e.to_string())?;
+        let result: () = manager.call(method, &(false,)).await.map_err(|e| e.to_string())?;
+        Ok(result)
+    }).await.map_err(|_| "Notebook power request timed out; outcome unknown, not retried.".to_owned())?
+}
+
+// The projector future must resolve to confirmed standby before the host
+// request is even constructed. Inject the request in tests; no live power
+// operations are ever performed by the test suite.
+async fn finish_sleep_timer<P, F>(projector: P, action: NotebookAction,
+    request: impl FnOnce(NotebookAction) -> F) -> Result<String, String>
+where
+    P: std::future::Future<Output = Result<String, String>>,
+    F: std::future::Future<Output = Result<(), String>>,
+{
+    let report = projector.await.map_err(|error| {
+        if action == NotebookAction::KeepOn { error }
+        else { format!("{error} Notebook power action skipped: projector standby not confirmed.") }
+    })?;
+    if action == NotebookAction::KeepOn { return Ok(report); }
+    match request(action).await {
+        Ok(()) => Ok(format!("{report} Notebook {} requested via logind.", action.label(false))),
+        Err(error) => Err(format!("{report} Notebook power request failed or unconfirmed: {error}")),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct SleepTimer {
     generation: u64,
     deadline: Instant,
     ip: Ipv4Addr,
     pin: [u8; 32],
+    notebook_action: NotebookAction,
 }
 
 impl SleepTimer {
@@ -66,6 +130,7 @@ pub struct App {
     sleep_timer: Option<SleepTimer>,
     timer_generation: u64,
     timer_start_failed: bool,
+    timer_notebook_action: NotebookAction,
     section: Section,
     bluetooth_preview: Option<Mac>,
     busy: bool,
@@ -96,7 +161,7 @@ fn preview_bluetooth(candidates: &[bluetooth::Candidate], saved: Option<Mac>) ->
 pub enum Message {
     Toggle, Closed(Id), Settings, Ip(String), WifiMac(String), Broadcast(String), BluetoothMac(String),
     ToggleCalls, ToggleCallMute, ToggleCallPause, ToggleOutgoingCalls, InterruptNow,
-    TimerMenu, TimerSet(u64), TimerOff, TimerTick(u64),
+    TimerMenu, TimerSet(u64), TimerOff, TimerTick(u64), TimerNotebookAction(NotebookAction),
     Section(Section), Discover, Discovered(Result<Vec<Ipv4Addr>, String>), Select(Ipv4Addr),
     Power, PowerDone((bool, Result<String, String>)), Status, Key(Key), KeyDone(u64, Result<String, String>), KeySessionEnded(u64), ProbeBluetooth, Done(Result<String, String>),
     DiscoverBluetooth, BluetoothDiscovered(Result<Vec<bluetooth::Candidate>, String>), SelectBluetooth(Mac),
@@ -262,7 +327,29 @@ impl App {
         };
         let mut content = widget::Column::new().spacing(12).width(Length::Fill)
             .push(widget::text::title3(self.tr("Sleep timer", "Ausschalttimer")))
-            .push(widget::text::body(status))
+            .push(widget::text::body(status));
+        if let Some(timer) = self.sleep_timer {
+            content = content.push(widget::text::caption(format!("{} {}",
+                self.tr("Armed notebook action:", "Geplante Notebook-Aktion:"),
+                timer.notebook_action.label(self.german))));
+        }
+        let mut actions = widget::Row::new().spacing(6).width(Length::Fill);
+        for action in [NotebookAction::KeepOn, NotebookAction::Suspend, NotebookAction::Shutdown] {
+            let label = action.label(self.german);
+            let button = if self.timer_notebook_action == action {
+                widget::button::suggested(label)
+            } else {
+                widget::button::standard(label)
+            };
+            actions = actions.push(button.width(Length::Fill)
+                .on_press_maybe(available.then_some(Message::TimerNotebookAction(action))));
+        }
+        content = content
+            .push(widget::text::heading(self.tr("Notebook after projector standby", "Notebook nach Projektor-Standby")))
+            .push(actions)
+            .push(widget::text::caption(self.tr(
+                "Choose the action, then a duration to start or replace the timer. The notebook action runs only after confirmed projector standby.",
+                "Aktion und danach Dauer wählen, um den Timer zu starten oder zu ersetzen. Die Notebook-Aktion erfolgt nur nach bestätigtem Projektor-Standby.")))
             .push(widget::text::caption(self.tr("Put the projector in standby after:", "Projektor in den Standby versetzen nach:")));
         for minutes in SLEEP_MINUTES {
             content = content.push(widget::button::standard(format!("{minutes} min"))
@@ -459,7 +546,7 @@ impl cosmic::Application for App {
         };
         let status = String::new();
         let settings = !local_ip(&config.ip).is_ok_and(remote::has_identity) && config.wifi_mac.is_empty() && Mac::parse(&config.bluetooth_mac).is_err();
-        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, timer_menu: false, sleep_timer: None, timer_generation: 0, timer_start_failed: false, section: Section::Connection, bluetooth_preview: None, busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, last_power: None, last_key_failure: None, setup_feedback: None, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
+        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, timer_menu: false, sleep_timer: None, timer_generation: 0, timer_start_failed: false, timer_notebook_action: NotebookAction::KeepOn, section: Section::Connection, bluetooth_preview: None, busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, last_power: None, last_key_failure: None, setup_feedback: None, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -600,7 +687,8 @@ impl cosmic::Application for App {
                 self.busy = true;
                 return Task::perform(async move {
                     if let Some(keys) = keys { keys.shutdown().await; }
-                    let result = remote::timed_standby(timer.ip, timer.pin).await;
+                    let result = finish_sleep_timer(remote::timed_standby(timer.ip, timer.pin),
+                        timer.notebook_action, request_notebook_action).await;
                     (false, result.map(|report| format!("Sleep timer: {report}"))
                         .map_err(|error| format!("Sleep timer: {error}")))
                 }, |result| cosmic::Action::App(Message::PowerDone(result)));
@@ -624,8 +712,12 @@ impl cosmic::Application for App {
                 if self.settings || self.popup.is_none() || self.pending_keys != 0 { return Task::none(); }
                 self.stop_keys();
                 self.timer_menu = !self.timer_menu;
+                self.timer_notebook_action = self.sleep_timer.map_or(NotebookAction::KeepOn, |timer| timer.notebook_action);
                 self.timer_start_failed = false;
                 return self.prepare_remote();
+            }
+            Message::TimerNotebookAction(action) => {
+                if self.timer_menu && self.popup.is_some() { self.timer_notebook_action = action; }
             }
             Message::TimerSet(minutes) => {
                 if !self.timer_menu || self.popup.is_none() || !SLEEP_MINUTES.contains(&minutes) {
@@ -639,6 +731,7 @@ impl cosmic::Application for App {
                             generation: self.timer_generation,
                             deadline: Instant::now() + Duration::from_secs(minutes * 60),
                             ip, pin,
+                            notebook_action: self.timer_notebook_action,
                         });
                         self.timer_start_failed = false;
                         return timer_tick(self.timer_generation);
@@ -651,6 +744,7 @@ impl cosmic::Application for App {
             }
             Message::TimerOff => {
                 self.sleep_timer = None;
+                self.timer_notebook_action = NotebookAction::KeepOn;
                 self.timer_start_failed = false;
             }
             Message::Settings => { self.stop_keys(); self.settings = !self.settings; self.section = Section::Connection; return self.prepare_remote(); }
@@ -783,6 +877,7 @@ mod tests {
             deadline: now + Duration::from_secs(60),
             ip: Ipv4Addr::LOCALHOST,
             pin: [0; 32],
+            notebook_action: NotebookAction::KeepOn,
         };
         assert!(!timer.accepts(1));
         assert!(timer.accepts(2));
@@ -790,6 +885,48 @@ mod tests {
         assert_eq!(timer.remaining(now + Duration::from_secs(59)), Duration::from_secs(1));
         assert!(timer.remaining(now + Duration::from_secs(60)).is_zero());
         assert!(timer.remaining(now + Duration::from_secs(90)).is_zero());
+    }
+
+    #[tokio::test]
+    async fn notebook_action_follows_projector_confirmation() {
+        use std::{cell::Cell, future::ready};
+        assert_eq!(NotebookAction::default(), NotebookAction::KeepOn);
+        assert_eq!(NotebookAction::KeepOn.method(), None);
+        assert_eq!(NotebookAction::Suspend.method(), Some("Suspend"));
+        assert_eq!(NotebookAction::Shutdown.method(), Some("PowerOff"));
+        for action in [NotebookAction::Suspend, NotebookAction::Shutdown] {
+            let confirmed = Cell::new(false);
+            let invoked = Cell::new(0);
+            let result = finish_sleep_timer(async {
+                tokio::task::yield_now().await;
+                confirmed.set(true);
+                Ok("Projector reports standby.".into())
+            }, action, |requested| {
+                assert!(confirmed.get());
+                assert_eq!(requested, action);
+                invoked.set(invoked.get() + 1);
+                ready(Ok(()))
+            }).await;
+            assert!(result.unwrap().contains("requested via logind"));
+            assert_eq!(invoked.get(), 1);
+            let result = finish_sleep_timer(ready(Err("Power unknown".into())), action, |_| {
+                invoked.set(invoked.get() + 1);
+                ready(Ok(()))
+            }).await;
+            assert!(result.unwrap_err().contains("skipped"));
+            assert_eq!(invoked.get(), 1);
+            let result = finish_sleep_timer(ready(Ok("Projector reports standby.".into())), action, |_| {
+                invoked.set(invoked.get() + 1);
+                ready(Err("Not authorized".into()))
+            }).await;
+            assert!(result.unwrap_err().contains("Not authorized"));
+            assert_eq!(invoked.get(), 2);
+        }
+        let result = finish_sleep_timer(ready(Ok("Projector reports standby.".into())),
+            NotebookAction::KeepOn, |_| -> std::future::Ready<Result<(), String>> {
+                panic!("Projector-only timer must not request notebook power changes");
+            }).await;
+        assert_eq!(result.unwrap(), "Projector reports standby.");
     }
 
     fn candidate(address: &str) -> bluetooth::Candidate {
