@@ -219,7 +219,7 @@ The same binary can run these commands without a Wayland session. Replace exampl
 | `cosmic-ext-nebula-applet --pause-mute` | Send pause and guarded mute to the saved awake projector |
 | `cosmic-ext-nebula-applet --help` | List command-line options |
 
-For controlled standby tests and experimental wake research, see [Wake testing and research](docs/remote-behavior.md#wake-testing-and-research).
+For controlled standby tests, see [Wake testing](docs/remote-behavior.md#wake-testing).
 
 ## Security and privacy
 
