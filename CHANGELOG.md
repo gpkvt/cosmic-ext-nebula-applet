@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Shorten the connection and advanced settings tab labels so all four tabs fit within the shared popup width, including German labels.
+
 - Route Power's standby-to-wake BACK through the same popup command queue and interactive key transmission as the Back button, retaining the pinned standby guard and fresh power-on checks before POWER. Move power, wake, key delivery, call-monitor and BLE diagnostics into a dedicated Diag settings tab and remove the remote feedback area completely.
 
 - Remove RustCrypto `rsa` (GHSA-c38w-74pg-36hr / CVE-2023-49092) and its unused dependencies. Generate RSA identities via rcgen's AWS-LC backend and validate imported PKCS#8 keys against their certificates with the existing rustls AWS-LC provider. Preserve saved pairing format and certificate pins.
