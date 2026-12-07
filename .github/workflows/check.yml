@@ -30,5 +30,10 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_restart_applet.py'
       - name: Check
         run: cargo check --workspace --all-targets --locked
+      - name: Diagnose lockfile resolution (temporary)
+        if: failure()
+        run: |
+          cargo update --workspace
+          git diff -- Cargo.lock
       - name: Test
         run: cargo test --workspace --all-targets --locked
