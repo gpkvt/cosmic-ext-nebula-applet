@@ -1,6 +1,4 @@
-//! Opt-in call notification adapter for cosmic-ext-connect-applet.
-//! KDE Connect does not publish a public telephony signal in the inspected
-//! implementation. Only ringing/talking notifications trigger interruption.
+//! Opt-in call interruption: COSMIC Connect notifications or standard KDE Connect journal events.
 use crate::{config::{Config, local_ip}, remote};
 use futures_util::TryStreamExt;
 use std::{collections::HashMap, net::Ipv4Addr, sync::Mutex, time::{Duration, Instant}};
@@ -20,6 +18,9 @@ pub struct Diagnostics {
     pub duplicates: u64,
     pub last_detection: String,
     pub last_interruption: String,
+    pub end_monitor: String,
+    pub last_restoration: String,
+    pub ended: u64,
     last_candidate: Option<Instant>,
     last_verified: Option<Instant>,
 }
@@ -28,7 +29,7 @@ impl Diagnostics {
         Self {
             monitor: String::new(), notifications: 0, incoming: 0, active: 0, active_detected: 0, detected: 0,
             rejected: 0, duplicates: 0, last_detection: String::new(),
-            last_interruption: String::new(), last_candidate: None, last_verified: None,
+            last_interruption: String::new(), end_monitor: String::new(), last_restoration: String::new(), ended: 0, last_candidate: None, last_verified: None,
         }
     }
 
@@ -58,8 +59,8 @@ impl Diagnostics {
     pub fn detection_report(&self) -> String {
         let age = |when: Option<Instant>| when.map(|time| format!("{} s ago", time.elapsed().as_secs()))
             .unwrap_or_else(|| "never".into());
-        format!("KDE Connect notifications: {}\nIncoming-call matches: {} · Verified: {}\nCall-in-progress matches: {} · Verified: {}\nLast match: {} · Last verified: {}\nRejected: {} · Duplicates: {}\n{}",
-            self.notifications, self.incoming, self.detected, self.active, self.active_detected,
+        format!("COSMIC Connect notifications: {}\nIncoming-call matches: {} · Verified: {}\nCall-in-progress matches: {} · Verified: {}\nVerified call ends: {}\nLast match: {} · Last verified: {}\nRejected: {} · Duplicates: {}\n{}",
+            self.notifications, self.incoming, self.detected, self.active, self.active_detected, self.ended,
             age(self.last_candidate), age(self.last_verified), self.rejected, self.duplicates,
             if self.last_detection.is_empty() { "No call detected since applet start." } else { &self.last_detection })
     }
@@ -80,6 +81,7 @@ pub fn diagnostics() -> Diagnostics {
 }
 
 const KDE_SERVICE: &str = "io.github.hepp3n.kdeconnect";
+const STANDARD_SERVICE: &str = "org.kde.kdeconnect";
 const RULE: &str = "type='method_call',interface='org.freedesktop.Notifications',member='Notify',path='/org/freedesktop/Notifications',arg0='KDE Connect'";
 // Observe new unique bus names so notify-rust's short-lived connection can
 // be authenticated before Notify arrives. No unrelated message bodies are
@@ -137,9 +139,13 @@ async fn process_id(connection: &Connection, name: &str) -> Option<u32> {
 struct ServiceIdentity { owner: String, pid: u32 }
 
 async fn service_identity(connection: &Connection) -> Option<ServiceIdentity> {
+    service_identity_for(connection, KDE_SERVICE).await
+}
+
+async fn service_identity_for(connection: &Connection, service: &str) -> Option<ServiceIdentity> {
     let reply = tokio::time::timeout(Duration::from_millis(750), connection.call_method(
         Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"),
-        "GetNameOwner", &(KDE_SERVICE,),
+        "GetNameOwner", &(service,),
     )).await.ok()?.ok()?;
     let owner: String = reply.body().deserialize().ok()?;
     let pid = process_id(connection, &owner).await?;
@@ -197,12 +203,22 @@ async fn monitor_stream(monitor: Connection) -> Result<MessageStream, String> {
     Ok(stream)
 }
 
-fn duplicate_attempt(last: Option<Instant>, running: bool, now: Instant) -> bool {
-    running || last.is_some_and(|time| now.saturating_duration_since(time) < Duration::from_secs(10))
-}
-
 async fn run(options: Options) -> Result<(), String> {
     let verifier = Connection::session().await.map_err(|_| "Session bus unavailable.")?;
+    // Prefer COSMIC Connect when both services are present.
+    if service_identity(&verifier).await.is_none() {
+        if let Some(service) = service_identity_for(&verifier, STANDARD_SERVICE).await {
+            return run_standard(options, &verifier, service).await;
+        }
+    }
+    run_cosmic(options, verifier).await
+}
+
+async fn run_cosmic(options: Options, verifier: Connection) -> Result<(), String> {
+    update(|state| {
+        state.end_monitor = "COSMIC Connect: no public call-end event; manual resume/unmute.".into();
+        state.last_restoration.clear();
+    });
     let monitor = Connection::session().await.map_err(|_| "Session bus unavailable.")?;
     let mut senders = VerifiedSenders::default();
     senders.set_service(service_identity(&verifier).await);
@@ -212,7 +228,6 @@ async fn run(options: Options) -> Result<(), String> {
     } else {
         "Listening for KDE Connect calls; service not currently registered."
     });
-    let mut last_attempt: Option<Instant> = None;
     let mut action: Option<tokio::task::JoinHandle<()>> = None;
     let outcome = loop {
         if Options::load() != Some(options) { break Ok(()); }
@@ -222,6 +237,9 @@ async fn run(options: Options) -> Result<(), String> {
             Ok(Ok(None)) | Ok(Err(_)) => break Err("Notification monitor disconnected.".into()),
             Err(_) => {
                 let current = service_identity(&verifier).await;
+                if current.is_none() && service_identity_for(&verifier, STANDARD_SERVICE).await.is_some() {
+                    break Ok(());
+                }
                 senders.set_service(current);
                 set_monitor(if senders.service.is_some() {
                     "Listening for KDE Connect calls; service identified."
@@ -289,17 +307,15 @@ async fn run(options: Options) -> Result<(), String> {
             update(|state| state.last_detection = format!("{} verified; no action enabled for this event.", event.label()));
             continue;
         }
-        // Suppress rapid repeated notifications without tracking call
-        // duration or requiring an end event to accept future calls.
-        if duplicate_attempt(last_attempt, action.as_ref().is_some_and(|task| !task.is_finished()), Instant::now()) {
-            update(|state| state.duplicates = state.duplicates.saturating_add(1));
-            continue;
-        }
+        // No caller-based or time-based deduplication: without an end
+        // event, a new ring may be another call from the same person.
+        // Serialize commands, rechecking options after the prior action.
+        if let Some(task) = action.take() { let _ = task.await; }
+        if Options::load() != Some(options) { continue; }
         if !remote::has_identity(options.ip) {
             set_interruption("Skipped: projector is not registered.");
             continue;
         }
-        last_attempt = Some(Instant::now());
         set_interruption(format!("{} detected; checking projector.", event.label()));
         action = Some(tokio::spawn(async move {
             if Options::load() != Some(options) {
@@ -317,6 +333,102 @@ async fn run(options: Options) -> Result<(), String> {
     // finish before restarting the monitor with changed settings.
     if let Some(task) = action { let _ = task.await; }
     outcome
+}
+
+// Standard KDE Connect's Linux pausemusic plugin logs these explicit
+// transitions only when its "Mute system sound" option is enabled.
+// Its telephony plugin logs callReceived separately from missedCall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JournalEvent { Ringing, Active, End }
+
+fn journal_event(line: &str, pid: u32) -> Option<JournalEvent> {
+    let entry: serde_json::Value = serde_json::from_str(line).ok()?;
+    if entry.get("_PID")?.as_str()?.parse::<u32>().ok()? != pid { return None; }
+    let message = entry.get("MESSAGE")?.as_str()?;
+    // Qt's default category prefix can be absent, depending on its log
+    // formatter. Require exact event text, not a match in arbitrary payloads.
+    let message = message.strip_prefix("kdeconnect.plugin.telephony: ")
+        .or_else(|| message.strip_prefix("kdeconnect.plugin.pausemusic: "))
+        .unwrap_or(message);
+    match message.trim() {
+        "Creating notification with type: \"callReceived\"" => Some(JournalEvent::Ringing),
+        "Muting system volume" => Some(JournalEvent::Active),
+        "Unmuting system volume" => Some(JournalEvent::End),
+        _ => None,
+    }
+}
+
+async fn run_standard(options: Options, verifier: &Connection, service: ServiceIdentity) -> Result<(), String> {
+    use tokio::io::AsyncBufReadExt;
+    set_monitor("Standard KDE Connect: following call-related journal messages.");
+    update(|state| {
+        state.end_monitor = "Waiting for pausemusic debug events; see README setup.".into();
+        state.last_restoration.clear();
+    });
+    let mut child = tokio::process::Command::new("journalctl")
+        .args(["--user", "--follow", "--lines=0", "--output=json", "--no-pager",
+            "--grep=Creating notification with type:|Muting system volume|Unmuting system volume"])
+        .arg(format!("_PID={}", service.pid))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true).spawn()
+        .map_err(|error| format!("Standard KDE Connect journal monitor unavailable: {error}"))?;
+    let stdout = child.stdout.take().ok_or("Journal stream unavailable.")?;
+    let mut lines = tokio::io::BufReader::new(stdout).lines();
+    let mut changes = None;
+    while Options::load() == Some(options) {
+        let line = match tokio::time::timeout(Duration::from_secs(2), lines.next_line()).await {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) | Ok(Err(_)) => return Err("Standard KDE Connect journal stream closed.".into()),
+            Err(_) => {
+                if service_identity_for(verifier, STANDARD_SERVICE).await.as_ref() != Some(&service)
+                    || service_identity(verifier).await.is_some() { break; }
+                continue;
+            }
+        };
+        let Some(event) = journal_event(&line, service.pid) else { continue; };
+        if service_identity_for(verifier, STANDARD_SERVICE).await.as_ref() != Some(&service)
+            || Options::load() != Some(options) { break; }
+        if event == JournalEvent::End {
+            update(|state| {
+                state.ended = state.ended.saturating_add(1);
+                state.end_monitor = "Verified standard KDE Connect cancellation log received.".into();
+            });
+            if let Some(previous) = changes.take() {
+                let result = remote::restore_call(options.ip, previous).await;
+                update(|state| state.last_restoration = result.unwrap_or_else(|error| error));
+            }
+            continue;
+        }
+        let call = match event {
+            JournalEvent::Ringing => CallEvent::Ringing,
+            JournalEvent::Active => CallEvent::Active,
+            JournalEvent::End => unreachable!(),
+        };
+        update(|state| { state.candidate(call); state.verified(call); });
+        let (pause, mute) = actions(options, call);
+        if !pause && !mute { continue; }
+        if changes.is_some() {
+            update(|state| state.duplicates = state.duplicates.saturating_add(1));
+            continue;
+        }
+        if !remote::has_identity(options.ip) {
+            set_interruption("Skipped: projector is not registered.");
+            continue;
+        }
+        match remote::interrupt_tracked(options.ip, pause, mute).await {
+            Ok((previous, report)) => {
+                changes = Some(previous);
+                set_interruption(format!("{}: {report}", call.label()));
+                update(|state| state.last_restoration = "Awaiting standard KDE Connect cancellation log.".into());
+            }
+            Err(error) => set_interruption(format!("{}: interruption failed: {error}", call.label())),
+        }
+    }
+    if changes.is_some() {
+        update(|state| state.last_restoration = "Monitoring stopped before a verified end; no automatic restore.".into());
+    }
+    Ok(())
 }
 
 pub fn start() {
@@ -365,12 +477,29 @@ mod tests {
         assert_eq!(actions(Options { pause: true, mute: false, ..enabled }, CallEvent::Active), (true, false));
     }
     #[test]
-    fn future_calls_do_not_require_a_call_end_event() {
-        let first = Instant::now();
-        assert!(!duplicate_attempt(None, false, first));
-        assert!(duplicate_attempt(Some(first), false, first + Duration::from_secs(2)));
-        assert!(duplicate_attempt(Some(first), true, first + Duration::from_secs(20)));
-        assert!(!duplicate_attempt(Some(first), false, first + Duration::from_secs(10)));
+    fn standard_journal_events_are_explicit_and_pid_bound() {
+        let record = |pid: u32, message: &str| serde_json::json!({
+            "_PID": pid.to_string(), "MESSAGE": message,
+        }).to_string();
+        let ring = "kdeconnect.plugin.telephony: Creating notification with type: \"callReceived\"";
+        let start = "kdeconnect.plugin.pausemusic: Muting system volume";
+        let end = "kdeconnect.plugin.pausemusic: Unmuting system volume";
+        assert_eq!(journal_event(&record(123, ring), 123), Some(JournalEvent::Ringing));
+        assert_eq!(journal_event(&record(123, start), 123), Some(JournalEvent::Active));
+        assert_eq!(journal_event(&record(123, end), 123), Some(JournalEvent::End));
+        assert_eq!(journal_event(&record(456, end), 123), None);
+        assert_eq!(journal_event(&record(123, "Creating notification with type: \"missedCall\""), 123), None);
+        assert_eq!(journal_event(&record(123, "notification expired"), 123), None);
+    }
+
+    #[test]
+    fn repeated_cosmic_ringing_events_are_not_suppressed_by_caller_or_time() {
+        let options = Options { ip: Ipv4Addr::new(192, 168, 1, 20), pause: true, mute: true, outgoing: false };
+        let first = classify("KDE Connect", "📞 Incoming call from Example").unwrap();
+        let second = classify("KDE Connect", "📞 Incoming call from Example").unwrap();
+        assert_eq!(actions(options, first), (true, true));
+        assert_eq!(actions(options, second), (true, true));
+        assert_eq!(classify("KDE Connect", "📵 Missed call from Example"), None);
     }
 
     #[test]
