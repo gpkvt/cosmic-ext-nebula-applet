@@ -385,7 +385,7 @@ async fn run_keys(ip: Ipv4Addr, mut queue: mpsc::Receiver<QueuedCommand>, mut ca
 /// action or authorize a second POWER press.
 fn require_pinned_identity(ip: Ipv4Addr) -> Result<(), String> {
     let (_, pin) = load_identity(ip)?;
-    pin.ok_or("Register the network remote again for PIN-bound power verification.").map(|_| ())
+    pin.map(|_| ()).ok_or_else(|| "Register the network remote again for PIN-bound power verification.".into())
 }
 
 async fn connect_power(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
@@ -567,6 +567,37 @@ async fn wait_for_mute_state(
     }).await.ok().flatten()
 }
 
+// Mute and unmute share the same guarded toggle and confirmation path.
+async fn set_muted(remote: &AndroidTvRemote, desired: bool) -> (bool, String) {
+    let action = if desired { "Mute" } else { "Unmute" };
+    let state = if desired { "muted" } else { "unmuted" };
+    let current = || remote.volume().map(|volume| volume.muted)
+        .filter(|_| remote.is_connected() && remote.powered_on());
+    if !remote.is_connected() || !remote.powered_on() {
+        return (false, format!("{action} skipped: projector is not confirmed awake."));
+    }
+    let mut events = remote.subscribe();
+    let observed = wait_for_mute_state(&mut events, current).await;
+    match observed.and_then(|_| current()) {
+        Some(value) if value == desired => return (false, format!("Already {state}; no key sent.")),
+        None => return (false, format!("{action} skipped: sound or power state unknown.")),
+        Some(_) => {}
+    }
+    match timeout(Duration::from_secs(6), remote.press_key(Key::Mute.code())).await {
+        Ok(Ok(())) => {
+            let confirmed = wait_for_mute_state(&mut events, || current().filter(|value| *value == desired)).await.is_some();
+            let report = if confirmed {
+                format!("{action} key sent; projector reports {state}.")
+            } else {
+                format!("{action} key sent; sound outcome not confirmed.")
+            };
+            (confirmed, report)
+        }
+        Ok(Err(error)) => (false, format!("{action} failed: {error}; not retried.")),
+        Err(_) => (false, format!("{action} timed out; outcome unknown, not retried.")),
+    }
+}
+
 /// Explicit, generic media pause; mute only when current volume is known to be
 /// unmuted. Do not send power, play or toggle-playback keys.
 pub async fn interrupt(ip: Ipv4Addr, pause: bool, mute: bool) -> Result<String, String> {
@@ -617,43 +648,9 @@ pub(crate) async fn interrupt_tracked(ip: Ipv4Addr, pause: bool, mute: bool) -> 
         }
     }
     if mute {
-        if !remote.is_connected() || !remote.powered_on() {
-            report.push("Mute skipped: projector is not confirmed awake.".into());
-        } else {
-            let mut events = remote.subscribe();
-            let muted = wait_for_mute_state(&mut events, || remote.volume().map(|volume| volume.muted)).await;
-            // Recheck the latest observed state before sending a toggle.
-            let current = if muted.is_some() && remote.is_connected() && remote.powered_on() {
-                remote.volume().map(|volume| volume.muted)
-            } else { None };
-            match current {
-                Some(false) => match timeout(Duration::from_secs(6), remote.press_key(Key::Mute.code())).await {
-                    Ok(Ok(())) => {
-                        let confirmed = timeout(Duration::from_secs(3), async {
-                            loop {
-                                if !remote.is_connected() || !remote.powered_on() { break false; }
-                                if remote.volume().is_some_and(|volume| volume.muted) { break true; }
-                                match events.recv().await {
-                                    Ok(AndroidTvRemoteEvent::Disconnected { .. } | AndroidTvRemoteEvent::PowerChanged { powered_on: false })
-                                    | Err(tokio::sync::broadcast::error::RecvError::Closed) => break false,
-                                    _ => {}
-                                }
-                            }
-                        }).await.unwrap_or(false);
-                        changes.muted = confirmed;
-                        report.push(if confirmed {
-                            "Mute key sent; projector reports muted.".into()
-                        } else {
-                            "Mute key sent; sound outcome not confirmed.".into()
-                        });
-                    }
-                    Ok(Err(error)) => report.push(format!("Mute failed: {error}; not retried.")),
-                    Err(_) => report.push("Mute timed out; outcome unknown, not retried.".into()),
-                },
-                Some(true) => report.push("Already muted; no mute key sent.".into()),
-                None => report.push("Mute skipped: mute state unavailable or projector disconnected.".into()),
-            }
-        }
+        let (confirmed, message) = set_muted(&remote, true).await;
+        changes.muted = confirmed;
+        report.push(message);
     }
     close(remote).await;
     Ok((changes, report.join(" ")))
@@ -683,30 +680,8 @@ pub(crate) async fn restore_call(ip: Ipv4Addr, changes: CallChanges) -> KeyResul
     }
     let mut report: Vec<String> = Vec::new();
     if changes.muted {
-        let mut events = remote.subscribe();
-        let _ = wait_for_mute_state(&mut events, || remote.volume().map(|volume| volume.muted)).await;
-        match remote.volume().map(|volume| volume.muted).filter(|_| remote.is_connected() && remote.powered_on()) {
-            Some(true) => match timeout(Duration::from_secs(6), remote.press_key(Key::Mute.code())).await {
-                Ok(Ok(())) => {
-                    let confirmed = timeout(Duration::from_secs(3), async {
-                        loop {
-                            if !remote.is_connected() || !remote.powered_on() { break false; }
-                            if remote.volume().is_some_and(|volume| !volume.muted) { break true; }
-                            match events.recv().await {
-                                Ok(AndroidTvRemoteEvent::Disconnected { .. } | AndroidTvRemoteEvent::PowerChanged { powered_on: false })
-                                | Err(tokio::sync::broadcast::error::RecvError::Closed) => break false,
-                                _ => {}
-                            }
-                        }
-                    }).await.unwrap_or(false);
-                    report.push(if confirmed { "Projector reports unmuted.".into() } else { "Unmute sent; outcome unconfirmed.".into() });
-                }
-                Ok(Err(error)) => report.push(format!("Unmute failed: {error}; not retried.")),
-                Err(_) => report.push("Unmute timed out; not retried.".into()),
-            },
-            Some(false) => report.push("Already unmuted; no key sent.".into()),
-            None => report.push("Unmute skipped: sound or power state unknown.".into()),
-        }
+        let (_, message) = set_muted(&remote, false).await;
+        report.push(message);
     }
     if changes.pause_sent {
         if remote.is_connected() && remote.powered_on() {
