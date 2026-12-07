@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Activate the call notification stream before enabling monitoring, bound monitor setup, and expose the last call interruption outcome in Calls settings only. Wait for a late Remote v2 volume report before guarded mute, without replaying toggles or sending wake commands.
+
 - Increase shared popup height to 840 logical pixels, remove the ineffective Focus button, align Back/Home/Input and the three media controls, and remove routine key delivery counters from the remote. Preserve the ordered command queue and power-operation feedback.
 
 - Align three equal-width remote columns with Back/Home/Focus; add matching volume and program rockers, icon-only mute and TV settings, and replace unused Menu and Stop with standard Android Focus and TV Input keys. Program, focus and input handling remain device/app dependent.
