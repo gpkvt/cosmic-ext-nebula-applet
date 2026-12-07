@@ -156,7 +156,6 @@ impl AndroidTvKeyCode {
     pub const VOLUME_UP: Self = Self(24);
     pub const VOLUME_DOWN: Self = Self(25);
     pub const POWER: Self = Self(26);
-    pub const FOCUS: Self = Self(80);
     pub const MENU: Self = Self(82);
     pub const MEDIA_PLAY_PAUSE: Self = Self(85);
     pub const MEDIA_STOP: Self = Self(86);
