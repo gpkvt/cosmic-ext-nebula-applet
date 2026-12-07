@@ -384,13 +384,10 @@ async fn run_keys(ip: Ipv4Addr, mut queue: mpsc::Receiver<QueuedCommand>, mut ca
 /// A fresh PIN-bound handshake is the only evidence used to select a power
 /// action or authorize a second POWER press.
 async fn connect_power(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
-    connect_power_with_timeout(ip, NETWORK_TIMEOUT).await
-}
 
-async fn connect_power_with_timeout(ip: Ipv4Addr, limit: Duration) -> Result<AndroidTvRemote, String> {
     let (identity, pin) = load_identity(ip)?;
     let pin = pin.ok_or("Register the remote again to enable pinned power verification.")?;
-    let remote = timeout(limit, AndroidTvRemote::connect_address_with_pin(
+    let remote = timeout(NETWORK_TIMEOUT, AndroidTvRemote::connect_address_with_pin(
         SocketAddr::new(IpAddr::V4(ip), 6466), &identity, AndroidTvRemoteClientInfo::default(), Some(&pin)))
         .await.map_err(|_| "Power verification connection timed out.")?
         .map_err(|e| format!("Power verification unavailable: {e}"))?;
@@ -754,27 +751,6 @@ pub async fn status(ip: Ipv4Addr) -> Result<String, String> {
 }
 
 /// Pinned power verification without neighbour learning or a power toggle.
-pub(crate) async fn test_observe(ip: Ipv4Addr, send_wakeup: bool) -> Result<bool, String> {
-    let remote = connect_power_with_timeout(ip, Duration::from_secs(5)).await?;
-    if send_wakeup && !remote.powered_on() {
-        match timeout(Duration::from_secs(3), remote.press_wake_key()).await {
-            Ok(Ok(())) => {},
-            Ok(Err(e)) => { close(remote).await; return Err(format!("Explicit WAKEUP send failed: {e}")); }
-            Err(_) => { close(remote).await; return Err("Explicit WAKEUP send timed out.".into()); }
-        }
-    }
-    let powered_on = remote.powered_on();
-    let connected = remote.is_connected();
-    close(remote).await;
-    if connected { Ok(powered_on) } else { Err("Remote disconnected; power unknown.".into()) }
-}
-
-pub(crate) fn require_test_identity(ip: Ipv4Addr) -> Result<(), String> {
-    let (_, pin) = load_identity(ip)?;
-    if pin.is_none() { return Err("Register the network remote again for PIN-bound power verification.".into()); }
-    Ok(())
-}
-
 /// Try the saved paired Bluetooth connection as an experimental wake transport.
 /// If the registered network endpoint becomes available, try BACK (never
 /// POWER) while it reports standby and observe the reported state.
