@@ -64,7 +64,7 @@ fn preview_bluetooth(candidates: &[bluetooth::Candidate], saved: Option<Mac>) ->
 #[derive(Clone)]
 pub enum Message {
     Toggle, Closed(Id), Settings, Ip(String), WifiMac(String), Broadcast(String), BluetoothMac(String),
-    ToggleCalls, ToggleCallMute, ToggleCallPause, InterruptNow,
+    ToggleCalls, ToggleCallMute, ToggleCallPause, ToggleActiveCallMute, InterruptNow,
     Section(Section), Discover, Discovered(Result<Vec<Ipv4Addr>, String>), Select(Ipv4Addr),
     Power, PowerDone((bool, Result<String, String>)), Status, Key(Key), KeyDone(u64, Result<String, String>), KeySessionEnded(u64), ProbeBluetooth, Done(Result<String, String>),
     DiscoverBluetooth, BluetoothDiscovered(Result<Vec<bluetooth::Candidate>, String>), SelectBluetooth(Mac),
@@ -300,14 +300,21 @@ impl App {
         let enabled = available && self.draft.call_enabled;
         widget::Column::new().spacing(12).width(Length::Fill)
             .push(widget::settings::section()
+                .title(self.tr("Call interruption", "Anrufunterbrechung"))
+                .add(widget::settings::item::builder(self.tr("Enabled", "Aktiviert"))
+                    .toggler_maybe(self.draft.call_enabled, available.then_some(|_| Message::ToggleCalls))))
+            .push(widget::settings::section()
                 .title(self.tr("Incoming calls", "Eingehende Anrufe"))
-                .add(widget::settings::item::builder(self.tr("Call interruption", "Anrufunterbrechung"))
-                    .toggler_maybe(self.draft.call_enabled, available.then_some(|_| Message::ToggleCalls)))
                 .add(widget::settings::item::builder(self.tr("Pause playback", "Wiedergabe pausieren"))
                     .toggler_maybe(self.draft.call_pause, enabled.then_some(|_| Message::ToggleCallPause)))
                 .add(widget::settings::item::builder(self.tr("Mute sound", "Ton stummschalten"))
                     .toggler_maybe(self.draft.call_mute, enabled.then_some(|_| Message::ToggleCallMute))))
-            .push(widget::text::caption(self.tr("Uses local KDE Connect ringing notifications. No automatic wake or resume. Mute requires a known unmuted state. Trusted LAN only.", "Nutzt lokale KDE-Connect-Anrufbenachrichtigungen. Kein automatisches Aufwecken oder Fortsetzen. Stummschaltung nur bei bekanntem Tonstatus. Nur vertrauenswürdiges LAN.")))
+            .push(widget::settings::section()
+                .title(self.tr("Active calls", "Laufende Anrufe"))
+                .add(widget::settings::item::builder(self.tr("Mute sound", "Ton stummschalten"))
+                    .toggler_maybe(self.draft.call_mute_active, enabled.then_some(|_| Message::ToggleActiveCallMute))))
+            .push(widget::text::caption(self.tr("Includes outgoing and answered incoming calls. KDE Connect does not report their direction separately.", "Umfasst ausgehende und angenommene Anrufe. KDE Connect unterscheidet die Anrufrichtung nicht.")))
+            .push(widget::text::caption(self.tr("No automatic wake, resume or unmute. Mute requires a known unmuted state. Trusted LAN only.", "Kein automatisches Aufwecken, Fortsetzen oder Aufheben der Stummschaltung. Stummschaltung nur bei bekanntem Tonstatus. Nur vertrauenswürdiges LAN.")))
             .push(widget::text::caption(self.tr("View the call monitor and test results in Diag.", "Anrufüberwachung und Testergebnisse unter Diag.")))
             .push(self.settings_action(self.button(self.tr("Test pause and mute", "Pause und Stumm testen"), Message::InterruptNow, available && self.ip().is_ok_and(remote::has_identity))))
     }
@@ -544,10 +551,11 @@ impl cosmic::Application for App {
             Message::ToggleCalls => { self.draft.call_enabled = !self.draft.call_enabled; self.persist_settings(false); }
             Message::ToggleCallMute => { self.draft.call_mute = !self.draft.call_mute; self.persist_settings(false); }
             Message::ToggleCallPause => { self.draft.call_pause = !self.draft.call_pause; self.persist_settings(false); }
+            Message::ToggleActiveCallMute => { self.draft.call_mute_active = !self.draft.call_mute_active; self.persist_settings(false); }
             Message::InterruptNow => {
                 self.section = Section::Diagnostics;
                 let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
-                return self.operation(remote::interrupt(ip, self.config.call_pause, self.config.call_mute));
+                return self.operation(remote::interrupt(ip, self.config.call_pause, self.config.call_mute || self.config.call_mute_active));
             }
             Message::Discover => return self.discover_network(),
             Message::Power => {
