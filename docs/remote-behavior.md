@@ -1,6 +1,6 @@
 # Remote behavior and technical reference
 
-[Back to the README](../README.md) · [Bluetooth protocol research](nebula-ble.md)
+[Back to the README](../README.md)
 
 This document supplements the installation and everyday usage guide with transport behavior, safety constraints and controlled hardware tests.
 
@@ -130,7 +130,7 @@ This explicitly connects to the saved paired device and resolves GATT, even in s
 
 The test may activate audio profiles and leaves the Bluetooth connection active. A standard BlueZ connection alone is not the proprietary Nebula Connect remote protocol and cannot confirm wake.
 
-See [Bluetooth protocol research](nebula-ble.md) for the current evidence and limitations. Do not send undocumented writes.
+Do not send undocumented writes.
 
 ## Wake testing and research
 
@@ -168,7 +168,7 @@ Raw JSON BLE variants are hypotheses only. A single explicit POWER experiment re
 cosmic-ext-nebula-applet --test-ble-power MODE --confirmed-standby
 ```
 
-See [CLI wake-method research](nebula-ble.md#cli-wake-method-research) for supported modes and constraints. The normal applet wake transport is unchanged.
+The normal applet wake transport is unchanged.
 
 ## Call interruption
 
