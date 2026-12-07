@@ -7,9 +7,7 @@ license = "MIT"
 
 [dependencies]
 prost = "0.13"
-rand = "0.8"
-rcgen = { version = "0.13", default-features = false, features = ["ring"] }
-rsa = { version = "0.9", default-features = false, features = ["std", "u64_digit"] }
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 sha2 = "0.10"
 thiserror = "2"

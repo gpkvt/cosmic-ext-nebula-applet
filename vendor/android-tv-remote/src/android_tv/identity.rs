@@ -1,11 +1,8 @@
 use std::fmt;
 
-use rand::rngs::OsRng;
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, SerialNumber};
-use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey};
-use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey};
-use rustls::pki_types::PrivatePkcs8KeyDer;
+use rustls::{pki_types::{CertificateDer, PrivateKeyDer}, sign::CertifiedKey};
+use crate::tls::crypto_provider;
 use x509_parser::prelude::{FromDer, X509Certificate};
 use x509_parser::public_key::PublicKey;
 use zeroize::Zeroizing;
@@ -33,17 +30,9 @@ impl AndroidTvRemoteIdentity {
     /// Generate a 2048-bit RSA identity and self-signed client certificate.
     pub fn generate(common_name: &str) -> Result<Self, AndroidTvError> {
         validate_common_name(common_name)?;
-        let private_key = RsaPrivateKey::new(&mut OsRng, RSA_BITS)
+        // rcgen's AWS-LC backend generates 2048-bit RSA for PKCS_RSA_SHA256.
+        let rcgen_key = KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256)
             .map_err(|error| crypto_error(format!("generate RSA key: {error}")))?;
-        let private_key_der = private_key
-            .to_pkcs8_der()
-            .map_err(|error| crypto_error(format!("encode RSA key: {error}")))?;
-
-        let rcgen_key = KeyPair::from_pkcs8_der_and_sign_algo(
-            &PrivatePkcs8KeyDer::from(private_key_der.as_bytes()),
-            &rcgen::PKCS_RSA_SHA256,
-        )
-        .map_err(|error| crypto_error(format!("load RSA key for certificate: {error}")))?;
         let mut parameters = CertificateParams::new(vec!["chromiacast.local".into()])
             .map_err(|error| crypto_error(format!("build certificate parameters: {error}")))?;
         parameters.distinguished_name = rcgen::DistinguishedName::new();
@@ -60,7 +49,7 @@ impl AndroidTvRemoteIdentity {
 
         Self::from_der(
             certificate.der().as_ref().to_vec(),
-            private_key_der.as_bytes().to_vec(),
+            rcgen_key.serialize_der(),
         )
     }
 
@@ -80,17 +69,19 @@ impl AndroidTvRemoteIdentity {
             return Err(invalid_identity("RSA key is smaller than 2048 bits"));
         }
 
-        let private_key = RsaPrivateKey::from_pkcs8_der(private_key_pkcs8_der.as_slice())
-            .map_err(|error| invalid_identity(format!("parse PKCS#8 RSA key: {error}")))?;
-        private_key
-            .validate()
-            .map_err(|error| invalid_identity(format!("validate RSA key: {error}")))?;
-        let public_key = RsaPublicKey::from(&private_key);
-        if public_key.n().to_bytes_be() != modulus || public_key.e().to_bytes_be() != exponent {
-            return Err(invalid_identity(
-                "certificate public key does not match the private key",
-            ));
+        // Use the same AWS-LC provider as the TLS connection. Require both
+        // PKCS#8 and a verifiable certificate/key match; unknown consistency
+        // must not be accepted.
+        let key = PrivateKeyDer::try_from(private_key_pkcs8_der.as_slice())
+            .map_err(|_| invalid_identity("parse PKCS#8 RSA key"))?;
+        if !matches!(&key, PrivateKeyDer::Pkcs8(_)) {
+            return Err(invalid_identity("private key must be PKCS#8"));
         }
+        let signing_key = crypto_provider().key_provider.load_private_key(key.clone_key())
+            .map_err(|error| invalid_identity(format!("validate RSA key: {error}")))?;
+        CertifiedKey::new(vec![CertificateDer::from(certificate_der.clone())], signing_key)
+            .keys_match()
+            .map_err(|_| invalid_identity("certificate public key does not match the private key"))?;
 
         Ok(Self {
             certificate_der,
@@ -212,6 +203,15 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("does not match"));
+    }
+
+    #[test]
+    fn rejects_invalid_and_non_rsa_private_keys() {
+        let identity = AndroidTvRemoteIdentity::generate("RSA").unwrap();
+        for key in [vec![0x30, 0x00], KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .unwrap().serialize_der()] {
+            assert!(AndroidTvRemoteIdentity::from_der(identity.certificate_der().to_vec(), key).is_err());
+        }
     }
 
     #[test]
