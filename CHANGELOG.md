@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rename the outgoing-call option and reuse the incoming pause/mute choices. Track interruptions across ringing/talking and restore confirmed mute changes and transmitted pause after a verified KDE Connect call-end journal event. Require the original pinned projector identity and report end detection/restoration in Diag; document INFO logging and playback-state limitations.
+
 - Add an independent, default-off active-call mute option for KDE Connect call-in-progress notifications (outgoing or answered incoming). Keep incoming pause/mute settings unchanged, deduplicate actions separately, and show active-call detection counts in Diag.
 
 - Authenticate short-lived KDE Connect notification senders at unique-name registration as well as on incoming notification receipt. Retain independent monitor status, notification/match/verified/rejected/duplicate counts and last automatic pause/mute outcome in Diag. Keep monitoring during bounded interruptions, use settled interactive connections, and verify reported mute state when available. Add isolated D-Bus monitor and sender-cache regression tests.

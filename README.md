@@ -21,7 +21,7 @@ No cloud account, ADB, separate daemon, root privileges or third-party system bi
 | Status | Queries reported power and volume over Remote v2 |
 | Wake-on-WLAN | Uses a manual or automatically learned Wi-Fi MAC |
 | Bluetooth | Uses an explicitly selected existing COSMIC pairing for experimental wake |
-| Call interruption | Optionally pauses/mutes incoming calls and mutes active calls (including outgoing) |
+| Call interruption | Optionally pauses/mutes incoming and outgoing calls; restores after verified call end |
 
 The native COSMIC interface follows the system theme and provides English and German primary labels, with Connect, Calls, Adv. and Diag settings.
 
@@ -135,10 +135,35 @@ The optional integration uses local ringing and active-call notifications from t
 1. Register the network remote.
 2. Open **Settings → Calls** and enable **Call interruption**.
 3. Under **Incoming calls**, select **Pause playback**, **Mute sound**, or both.
-4. Optionally enable **Active calls → Mute sound** (off by default), including outgoing and answered incoming calls.
+4. Optionally enable **Outgoing calls → Use incoming call options** (off by default). Both call directions use the same pause/mute choices.
 5. Use **Test pause and mute** to test the saved actions without a phone call.
 
-KDE Connect does not distinguish outgoing from answered incoming calls in its active-call notification. Muting starts when that notification arrives, not necessarily when dialing starts. Active-call events never trigger pause.
+KDE Connect reports ringing and call-in-progress, not call direction. A call-in-progress event without a previously handled ring can trigger the outgoing option. Interruption starts when the event arrives, not necessarily when dialing begins. A ringing/answered call is handled only once until a verified end.
+
+### Restore after a call
+
+The inspected COSMIC Connect service does not expose a public call-end signal. It logs its explicit `isCancel` event at INFO level instead. Its default log level is WARN, so enable telephony INFO logging for your existing KDE Connect **user** service (normally `kdeconnect.service`, or `io.github.hepp3n.kdeconnect.systemd.service` for the supplied Flatpak unit).
+
+```sh
+systemctl --user edit kdeconnect.service
+```
+
+Add this drop-in (preserve any other logging directives you need):
+
+```ini
+[Service]
+Environment="RUST_LOG=warn,kdeconnect_core::plugins::telephony=info"
+```
+
+Then restart that same user service:
+
+```sh
+systemctl --user restart kdeconnect.service
+```
+
+The applet follows only new matching entries using `journalctl` and verifies the service's current PID. It does not modify logging settings itself. Check **Diag → Call-end monitor** and **Last restoration**. If the end event is missing, restoration is not guessed from a notification timeout. Subsequent interruptions are suppressed while an earlier call is still awaiting its end.
+
+After an authenticated end event, the applet restores confirmed mute changes and sends explicit PLAY if a pause key was successfully transmitted. Remote v2 has no playback-state acknowledgement: resume is best effort and may start media that was already paused. The applet never wakes a standby projector or repeats ambiguous toggles. Concurrent calls from multiple phones cannot be distinguished reliably by the available events.
 
 After an incoming test call, open **Settings → Diag → Call detection** and select **Refresh call diagnostics**.
 
@@ -146,7 +171,9 @@ After an incoming test call, open **Settings → Diag → Call detection** and s
 | --- | --- |
 | KDE Connect notifications | The local notification monitor is receiving messages |
 | Incoming-call matches | A notification matched the ringing-call format |
-| Active-call matches | A notification matched the call-in-progress format |
+| Call-in-progress matches | A notification matched the active-call format |
+| Verified call ends | An authenticated KDE Connect cancellation event was received |
+| Last restoration | Result of the post-call unmute/resume attempt |
 | Verified counts | Sender credentials matched the KDE Connect service |
 | Rejected / duplicates | A matching event was rejected or suppressed |
 | Last automatic interruption | Connection, pause and mute results, independent of detection |
@@ -157,7 +184,7 @@ Counts and last-detection ages are kept in memory until the applet restarts. A m
 
 - Commands are sent only when the projector reports power on.
 - Mute requires a known unmuted state. The applet waits up to three seconds for a late volume report.
-- No automatic wake, resume or unmute is sent.
+- No automatic wake is sent. Restoration requires a verified call-end event and the original pinned projector identity.
 - Native apps, Cast and HDMI may respond differently to media commands.
 - Session-bus monitoring and sender verification must succeed. Do not weaken D-Bus security policy.
 
