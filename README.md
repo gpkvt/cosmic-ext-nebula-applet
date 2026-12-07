@@ -178,7 +178,7 @@ The same binary can run these commands without a Wayland session. Replace exampl
 | `cosmic-ext-nebula-applet --pause-mute` | Send pause and guarded mute to the saved awake projector |
 | `cosmic-ext-nebula-applet --help` | List command-line options |
 
-For controlled standby tests and experimental wake research, see [Wake testing and research](docs/remote-behavior.md#wake-testing-and-research) and [Bluetooth protocol research](docs/nebula-ble.md).
+For controlled standby tests and experimental wake research, see [Wake testing and research](docs/remote-behavior.md#wake-testing-and-research).
 
 ## Security and privacy
 
@@ -208,7 +208,6 @@ This runs the installation restart-helper tests and locked Rust workspace checks
 Cargo fetches the build dependencies. The Android TV protocol module is [vendored](vendor/android-tv-remote/README.md) at a documented upstream revision; the lockfile is committed.
 
 - [Detailed remote, network and wake behavior](docs/remote-behavior.md)
-- [Bluetooth protocol research](docs/nebula-ble.md)
 - [Changelog](CHANGELOG.md)
 - [COSMIC libcosmic](https://github.com/pop-os/libcosmic)
 - [chromiacast](https://github.com/pronkproject/chromiacast)
