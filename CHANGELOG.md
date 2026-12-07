@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Authenticate short-lived KDE Connect notification senders at unique-name registration as well as on incoming notification receipt. Retain independent monitor status, notification/match/verified/rejected/duplicate counts and last automatic pause/mute outcome in Diag. Keep monitoring during bounded interruptions, use settled interactive connections, and verify reported mute state when available. Add isolated D-Bus monitor and sender-cache regression tests.
+
 - Shorten the connection and advanced settings tab labels so all four tabs fit within the shared popup width, including German labels.
 
 - Route Power's standby-to-wake BACK through the same popup command queue and interactive key transmission as the Back button, retaining the pinned standby guard and fresh power-on checks before POWER. Move power, wake, key delivery, call-monitor and BLE diagnostics into a dedicated Diag settings tab and remove the remote feedback area completely.
