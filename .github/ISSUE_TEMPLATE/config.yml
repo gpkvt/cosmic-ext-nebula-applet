@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Contribution guide
+    url: https://github.com/gpkvt/cosmic-ext-nebula-applet/blob/main/CONTRIBUTING.md
+    about: Read the development, testing and contribution requirements.
+  - name: Security reporting
+    url: https://github.com/gpkvt/cosmic-ext-nebula-applet/blob/main/SECURITY.md
+    about: Report vulnerabilities privately, not in public issues.

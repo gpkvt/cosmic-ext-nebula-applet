@@ -231,6 +231,10 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/cosmic-ext-nebula-applet/
 
 **Adv. → Forget local key** removes the local registration and learned MAC cache, but does not revoke authorization on the projector. Remove the corresponding remote on the projector separately.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for bug reports, feature requests, development and pull request requirements. Report vulnerabilities according to [SECURITY.md](SECURITY.md).
+
 ## Development
 
 ```sh
