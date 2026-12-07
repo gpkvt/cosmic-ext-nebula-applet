@@ -98,16 +98,6 @@ impl Config {
         Self::load_from(&Self::path()?)
     }
 
-    /// The CLI must read an existing applet file, not silently use defaults.
-    pub fn load_existing() -> Result<Self, String> {
-        Self::load_existing_from(&Self::path()?)
-    }
-
-    fn load_existing_from(path: &Path) -> Result<Self, String> {
-        let bytes = read_private(path, 8192).map_err(|e| format!("Cannot read applet configuration {}: {e}", path.display()))?;
-        serde_json::from_slice::<Self>(&bytes).map_err(|e| format!("Invalid settings: {e}"))?.validated()
-    }
-
     fn load_from(path: &Path) -> Result<Self, String> {
         match read_private(path, 8192) {
             Ok(bytes) => serde_json::from_slice::<Self>(&bytes).map_err(|e| format!("Invalid settings: {e}"))?.validated(),
@@ -135,14 +125,6 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn cli_requires_existing_config_and_reads_same_saved_pairing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("app/config.json");
-        assert!(Config::load_existing_from(&path).is_err());
-        let saved = Config { bluetooth_mac: "02:00:00:00:00:01".into(), ..Config::default() }.save_to(&path).unwrap();
-        assert_eq!(Config::load_existing_from(&path).unwrap(), saved);
-    }
     #[test]
     fn round_trip_and_private_permissions() {
         let dir = tempfile::tempdir().unwrap();
