@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Separate COSMIC Connect notification-based interruption from optional standard KDE Connect journal-based interruption/restoration. Remove COSMIC Connect's call-end latch and logging requirement; accept consecutive verified calls without caller-based or timed suppression. Ignore missed calls in both integrations. Detect standard KDE Connect using its actual telephony/pausemusic log messages and authenticate the daemon PID. Document required plugin settings and logging.
+
 - Remove experimental wake CLI commands, the research runner, speculative BLE writes, and research-only Bluetooth discovery. Retain ordinary wake and read-only diagnostics. Remove unused vendored wire tracing and the unnecessary X.509 signature-verification feature.
 
 - Rename the outgoing-call option and reuse the incoming pause/mute choices. Track interruptions across ringing/talking and restore confirmed mute changes and transmitted pause after a verified KDE Connect call-end journal event. Require the original pinned projector identity and report end detection/restoration in Diag; document INFO logging and playback-state limitations.
