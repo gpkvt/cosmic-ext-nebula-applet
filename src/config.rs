@@ -191,6 +191,7 @@ mod tests {
             wifi_mac: "02:12:34:56:78:9a".into(),
             broadcast: "192.168.1.255".into(),
             bluetooth_mac: "aa:bb:cc:dd:ee:ff".into(),
+            flipper_port: "/dev/serial/by-id/usb-Flipper_Devices_Inc._Fixture-if00".into(),
             call_enabled: true, call_pause: false, call_mute: true, call_outgoing: true,
         };
         let persisted = config.save_to(&path).unwrap();
