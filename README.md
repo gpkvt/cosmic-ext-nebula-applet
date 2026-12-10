@@ -136,6 +136,15 @@ The applet's Back button has been observed waking the projector. Power now reuse
 
 The remote contains no diagnostic text area. **Settings → Diag** shows the last power/wake result, key-delivery failures, call-monitor status and diagnostic actions. Status opens this tab directly.
 
+To use a USB-connected **Flipper Zero** with a saved IR remote, enter its path
+under `/dev/serial/by-id/` in **Settings → Adv. → Flipper Zero**. Open the saved
+projector remote on the Flipper, highlight **Power**, and aim it at the
+projector. Choose **Wake via Flipper**. The applet checks for authenticated
+standby before sending a single short OK press. This action requires the
+projector’s network remote to respond, including in standby. Clear the port
+field to disable it. The desktop user needs existing access to the USB serial
+device. Close any other application using the Flipper serial console first.
+
 [Read the complete power and wake behavior](docs/remote-behavior.md#power-and-wake).
 
 ## Calls

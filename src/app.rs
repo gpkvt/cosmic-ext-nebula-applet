@@ -172,7 +172,7 @@ pub enum Message {
     Section(Section), Discover, Discovered(Result<Vec<Ipv4Addr>, String>), Select(Ipv4Addr),
     Power, PowerDone((bool, Result<String, String>)), Status, Key(Key), KeyDone(u64, Result<String, String>), KeySessionEnded(u64), ProbeBluetooth, Done(Result<String, String>),
     DiscoverBluetooth, BluetoothDiscovered(Result<Vec<bluetooth::Candidate>, String>), SelectBluetooth(Mac),
-    SaveBluetooth, OpenBluetoothSettings,
+    SaveBluetooth, OpenBluetoothSettings, FlipperPort(String), WakeFlipper,
     Pair, PairStarted(Result<Pairing, String>), PairFinished(Result<String, String>), Pin(String), ConfirmPair, CancelPair, Forget,
 }
 
@@ -490,6 +490,17 @@ impl App {
             .push(widget::text::caption(self.tr("Bluetooth pairing does not establish a proprietary remote-control protocol.", "Bluetooth-Kopplung stellt kein proprietäres Fernbedienungsprotokoll her.")))
             .push(widget::text::caption(self.tr("Power checks the registered network remote first. If unavailable, wake may use the saved paired Bluetooth device, then recheck the network or try WoWLAN if Bluetooth fails. Bluetooth may activate audio profiles.", "Ein / Aus prüft zuerst die registrierte Netzwerkfernbedienung. Falls nicht verfügbar, kann Aufwecken Bluetooth nutzen, das Netzwerk erneut prüfen oder bei Bluetooth-Fehler WoWLAN versuchen. Audioprofile können aktiviert werden.")))
             .push(widget::divider::horizontal::default())
+            .push(widget::text::heading("Flipper Zero"))
+            .push(widget::text::caption(self.tr("USB serial path (blank disables Flipper wake)", "USB-Seriell-Pfad (leer deaktiviert Flipper-Aufwecken)")))
+            .push(widget::text_input("/dev/serial/by-id/usb-Flipper_Devices_Inc.…-if00", &self.draft.flipper_port)
+                .width(Length::Fill).on_input(Message::FlipperPort))
+            .push(widget::text::caption(self.tr(
+                "Aim the Flipper at the projector and highlight Power on the saved IR remote. Nebula checks for standby before pressing OK.",
+                "Flipper auf den Projektor richten und Power auf der gespeicherten IR-Fernbedienung auswählen. Nebula prüft den Standby vor dem OK-Tastendruck.")))
+            .push(self.settings_action(self.button(self.tr("Wake via Flipper", "Mit Flipper aufwecken"), Message::WakeFlipper,
+                available && !self.config.flipper_port.is_empty() && self.draft.flipper_port == self.config.flipper_port
+                    && self.ip().is_ok_and(remote::has_identity))))
+            .push(widget::divider::horizontal::default())
             .push(widget::text::heading(self.tr("Network pairing", "Netzwerkkopplung")))
             .push(self.settings_action(self.button(self.tr("Re-register remote", "Fernbedienung neu registrieren"), Message::Pair, available && self.ip().is_ok())))
             .push(self.settings_action(self.button(self.tr("Forget local key", "Schlüssel löschen"), Message::Forget, available && self.ip().is_ok_and(remote::has_identity))))
@@ -755,6 +766,22 @@ impl cosmic::Application for App {
             Message::Ip(ip) => { self.draft.ip = ip; self.persist_settings(false); }
             Message::WifiMac(mac) => { self.draft.wifi_mac = mac; self.persist_settings(false); }
             Message::Broadcast(destination) => { self.draft.broadcast = destination; self.persist_settings(false); }
+            Message::FlipperPort(port) => { self.draft.flipper_port = port; self.persist_settings(false); }
+            Message::WakeFlipper if self.popup.is_some() && self.settings && self.section == Section::Advanced
+                && !self.config.flipper_port.is_empty() && self.draft.flipper_port == self.config.flipper_port =>
+            {
+                let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
+                self.sleep_timer = None;
+                let keys = self.take_keys();
+                let port = self.config.flipper_port.clone();
+                self.section = Section::Diagnostics;
+                self.busy = true;
+                return Task::perform(async move {
+                    if let Some(keys) = keys { keys.shutdown().await; }
+                    (true, remote::wake_flipper(ip, port).await)
+                }, |result| cosmic::Action::App(Message::PowerDone(result)));
+            }
+            Message::WakeFlipper => {}
             Message::BluetoothMac(mac) => { self.bluetooth_preview = None; self.draft.bluetooth_mac = mac; self.persist_settings(false); }
             Message::SelectBluetooth(mac) => {
                 self.bluetooth_preview = Some(mac);
