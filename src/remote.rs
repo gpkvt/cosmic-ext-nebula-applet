@@ -404,11 +404,6 @@ fn pin_digest(pin: &[u8]) -> [u8; 32] {
     Sha256::digest(pin).into()
 }
 
-pub fn standby_pin(ip: Ipv4Addr) -> Result<[u8; 32], String> {
-    let (_, pin) = load_identity(ip)?;
-    pin.as_deref().map(pin_digest).ok_or_else(|| "Register the network remote again for PIN-bound power verification.".into())
-}
-
 fn check_standby_pin(pin: &[u8], expected: Option<[u8; 32]>) -> Result<(), String> {
     if expected.is_some_and(|expected| expected != pin_digest(pin)) {
         return Err("Saved projector identity changed; no power key sent.".into());
@@ -421,6 +416,10 @@ async fn connect_power(ip: Ipv4Addr) -> Result<AndroidTvRemote, String> {
 }
 
 async fn connect_power_for(ip: Ipv4Addr, expected: Option<[u8; 32]>) -> Result<AndroidTvRemote, String> {
+    open_pinned_power(ip, expected).await.map(|(remote, _)| remote)
+}
+
+async fn open_pinned_power(ip: Ipv4Addr, expected: Option<[u8; 32]>) -> Result<(AndroidTvRemote, [u8; 32]), String> {
     let (identity, pin) = load_identity_async(ip).await?;
     let pin = pin.ok_or("Register the remote again to enable pinned power verification.")?;
     check_standby_pin(&pin, expected)?;
@@ -428,7 +427,23 @@ async fn connect_power_for(ip: Ipv4Addr, expected: Option<[u8; 32]>) -> Result<A
         .map_err(|error| format!("Power verification unavailable: {error}"))?;
     // Use the same readiness window as the working interactive keys.
     // A handshake alone does not mean the service is ready to act on a key.
-    settle_interactive(remote).await.map_err(|error| format!("Power verification unavailable: {error}"))
+    let remote = settle_interactive(remote).await.map_err(|error| format!("Power verification unavailable: {error}"))?;
+    Ok((remote, pin_digest(&pin)))
+}
+
+pub async fn verify_timer_target(ip: Ipv4Addr) -> Result<[u8; 32], String> {
+    let (remote, pin) = open_pinned_power(ip, None).await?;
+    let power = remote.is_connected().then(|| remote.powered_on());
+    close(remote).await;
+    require_timer_power(power).map(|()| pin)
+}
+
+fn require_timer_power(power: Option<bool>) -> Result<(), String> {
+    match power {
+        Some(true) => Ok(()),
+        Some(false) => Err("Projector reports standby.".into()),
+        None => Err("Projector power state is unknown.".into()),
+    }
 }
 
 // Only retry establishment before any command is sent. Never use this for
@@ -927,6 +942,13 @@ pub async fn magic_packet(ip: Option<Ipv4Addr>, mac: Option<Mac>, broadcast: Ipv
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn timer_arming_requires_confirmed_power_on() {
+        assert!(super::require_timer_power(Some(true)).is_ok());
+        assert!(super::require_timer_power(Some(false)).is_err());
+        assert!(super::require_timer_power(None).is_err());
+    }
+
     use super::*;
     #[tokio::test]
     async fn key_queue_is_bounded_and_preserves_explicit_order() {

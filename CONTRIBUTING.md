@@ -14,6 +14,8 @@ Report security vulnerabilities using [SECURITY.md](SECURITY.md), not a public i
 
 ## Development
 
+See the [architecture and COSMIC UI guidelines](docs/development.md) and the [Cast integration reference](docs/casting.md).
+
 Use Rust 1.93 or newer and the distribution build dependencies described in the [installation instructions](README.md#installation). The private D-Bus tests also require the distribution's `dbus-daemon`. Use a compatible build environment if your distribution toolchain is too old.
 
 Fork the repository, clone your fork and create a focused branch from the current `main`.

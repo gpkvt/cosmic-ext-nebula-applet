@@ -1,7 +1,8 @@
 //! COSMIC popup. Network work is performed by bounded asynchronous tasks.
 use cosmic::{iced::{Length, Limits, window::Id, platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup}}, prelude::*, widget};
 use cosmic_ext_nebula_applet::{bluetooth, config::{Config, local_ip}, discovery, remote::{self, Key, Pairing}, wol::Mac};
-use std::{net::Ipv4Addr, time::{Duration, Instant}};
+use cosmic_ext_cast_applet::{CastSession, ReceiverInfo};
+use std::{net::Ipv4Addr, sync::Arc, time::{Duration, Instant}};
 
 // Both libcosmic autosize and the Wayland positioner need matching limits.
 const POPUP_WIDTH: f32 = 408.0;
@@ -12,6 +13,29 @@ const POPUP_PADDING: u16 = 12;
 // libcosmic's vertical scrollbar overlays the rightmost 8 logical pixels.
 // Reserve the same gutter on both sides, even when it is hidden.
 const SCROLL_GUTTER: u16 = 16;
+
+async fn start_cast(
+    cast: &CastSession,
+    receiver: ReceiverInfo,
+    discover: impl Future<Output = Result<Vec<ReceiverInfo>, String>>,
+) -> (Result<(), String>, Option<Vec<ReceiverInfo>>) {
+    let result = cast.start(&receiver.id).await;
+    if !matches!(result, Err(zbus::fdo::Error::InvalidArgs(_))) {
+        return (result.map(|_| ()).map_err(|error| error.to_string()), None);
+    }
+
+    // Only an expired or missing discovery entry can be retried before capture starts.
+    let receivers = match discover.await {
+        Ok(receivers) => receivers,
+        Err(error) => return (Err(error), None),
+    };
+    let result = if receivers.iter().any(|entry| entry.id == receiver.id && entry.address == receiver.address) {
+        cast.start(&receiver.id).await.map(|_| ()).map_err(|error| error.to_string())
+    } else {
+        Err("The selected receiver changed address or is no longer available.".into())
+    };
+    (result, Some(receivers))
+}
 
 fn popup_limits() -> Limits {
     Limits::NONE.min_width(POPUP_WIDTH).max_width(POPUP_WIDTH)
@@ -150,6 +174,12 @@ pub struct App {
     last_power: Option<String>,
     last_key_failure: Option<String>,
     setup_feedback: Option<String>,
+    input_menu_open: bool,
+    cast_view_open: bool,
+    cast: Arc<CastSession>,
+    cast_pending: bool,
+    cast_receivers: Vec<ReceiverInfo>,
+    cast_error: Option<String>,
     candidates: Vec<Ipv4Addr>,
     bluetooth_candidates: Vec<bluetooth::Candidate>,
     pairing: Option<Pairing>,
@@ -170,10 +200,13 @@ pub enum Message {
     Toggle, Closed(Id), Settings, Ip(String), WifiMac(String), Broadcast(String), BluetoothMac(String),
     ToggleCalls, ToggleCallMute, ToggleCallPause, ToggleOutgoingCalls, InterruptNow,
     TimerMenu, TimerSet(u64), TimerOff, TimerTick(u64), TimerNotebookAction(NotebookAction),
+    TimerVerified(Id, Ipv4Addr, u64, NotebookAction, Result<[u8; 32], String>),
     Section(Section), Discover, Discovered(Result<Vec<Ipv4Addr>, String>), Select(Ipv4Addr),
     Power, PowerDone((bool, Result<String, String>)), Status, Key(Key), KeyDone(u64, Result<String, String>), KeySessionEnded(u64), ProbeBluetooth, Done(Result<String, String>),
     DiscoverBluetooth, BluetoothDiscovered(Result<Vec<bluetooth::Candidate>, String>), SelectBluetooth(Mac),
     SaveBluetooth, OpenBluetoothSettings, FlipperPort(String), ScanFlipper, FlipperScanned(Id, Vec<String>), WakeFlipper,
+    InputMenu, CloseInputMenu, OpenCast, CloseCast, DiscoverCast, CastDiscovered(Result<Vec<ReceiverInfo>, String>),
+    StartCast(String), CastStarted(Result<(), String>, Option<Vec<ReceiverInfo>>), StopCast, CastTick,
     Pair, PairStarted(Result<Pairing, String>), PairFinished(Result<String, String>), Pin(String), ConfirmPair, CancelPair, Forget,
 }
 
@@ -290,7 +323,7 @@ impl App {
     }
 
     fn prepare_remote(&mut self) -> AppTask {
-        if self.settings || self.timer_menu || self.busy || self.pairing.is_some() || self.popup.is_none() {
+        if self.settings || self.timer_menu || self.cast_view_open || self.busy || self.pairing.is_some() || self.popup.is_none() {
             return Task::none();
         }
         match self.ip() {
@@ -319,7 +352,61 @@ impl App {
     fn remote_view(&self) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
         let available = !self.busy && self.pairing.is_none();
         let paired = self.ip().is_ok_and(remote::has_identity);
-        crate::remote_ui::view(available, self.pending_keys == 0, paired, Mac::parse(&self.config.bluetooth_mac).is_ok() || !self.config.wifi_mac.is_empty() || paired, self.ip().is_ok(), self.german, self.pending_keys, self.sleep_timer.map(|timer| timer.countdown(Instant::now())))
+        crate::remote_ui::view(available, self.pending_keys == 0, paired, Mac::parse(&self.config.bluetooth_mac).is_ok() || !self.config.wifi_mac.is_empty() || paired, self.ip().is_ok(), self.german, self.pending_keys, self.sleep_timer.map(|timer| timer.countdown(Instant::now())), self.input_menu_open)
+    }
+
+    fn discover_cast(&mut self) -> AppTask {
+        if self.cast_pending || self.cast.status().active() {
+            return Task::none();
+        }
+        self.cast_pending = true;
+        self.cast_error = None;
+        self.cast_receivers.clear();
+        let cast = self.cast.clone();
+        Task::perform(async move { cast.discover().await }, |result| {
+            cosmic::Action::App(Message::CastDiscovered(result))
+        })
+    }
+
+    fn cast_view(&self) -> Element<'_, Message> {
+        let status = self.cast.status();
+        let active = status.active();
+        let mut controls = widget::Column::new().spacing(8).width(Length::Fill);
+        if !status.message.is_empty() {
+            controls = controls.push(widget::text::body(status.message));
+        }
+        if let Some(error) = &self.cast_error {
+            controls = controls.push(widget::text::caption(error.as_str()));
+        }
+        if active {
+            controls = controls.push(self.button(
+                self.tr("Stop casting", "Übertragung beenden"),
+                Message::StopCast,
+                status.state != "stopping",
+            ));
+        } else {
+            let label = if self.cast_pending {
+                self.tr("Please wait…", "Bitte warten…")
+            } else {
+                self.tr("Find receivers", "Empfänger suchen")
+            };
+            controls = controls.push(self.button(label, Message::DiscoverCast, !self.cast_pending));
+            let theme = cosmic::theme::active();
+            let padding = [theme.cosmic().space_xxs(), theme.cosmic().space_s()];
+            for receiver in &self.cast_receivers {
+                controls = controls.push(
+                    widget::button::standard(format!("{}\n({})", receiver.name, receiver.address))
+                        .width(Length::Fill)
+                        .height(Length::Shrink)
+                        .padding(padding)
+                        .on_press_maybe((!self.cast_pending).then(|| Message::StartCast(receiver.id.clone()))),
+                );
+            }
+        }
+        widget::Column::new().spacing(8).width(Length::Fill).height(Length::Fill)
+            .push(inset(self.button(self.tr("Back to remote", "Zurück zur Fernbedienung"), Message::CloseCast, true)))
+            .push(settings_scroll(controls))
+            .into()
     }
 
     fn timer_view(&self) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
@@ -362,8 +449,8 @@ impl App {
         }
         content = content.push(widget::button::standard(self.tr("Cancel timer", "Timer abbrechen"))
             .width(Length::Fill).on_press_maybe((available && self.sleep_timer.is_some()).then_some(Message::TimerOff)))
-            .push(widget::text::caption(self.tr("Requires a PIN-registered network remote. The applet must remain running.",
-                "Erfordert eine PIN-registrierte Netzwerkfernbedienung. Das Applet muss weiterlaufen.")));
+            .push(widget::text::caption(self.tr("The projector must report power on when you set the timer. The applet must remain running.",
+                "Beim Einstellen muss der Projektor eingeschaltet sein. Das Applet muss weiterlaufen.")));
         if self.timer_start_failed {
             content = content.push(widget::text::caption(self.tr("Timer not set. See Diag.", "Timer nicht gesetzt. Siehe Diag.")));
         }
@@ -574,7 +661,7 @@ impl cosmic::Application for App {
         };
         let status = String::new();
         let settings = !local_ip(&config.ip).is_ok_and(remote::has_identity) && config.wifi_mac.is_empty() && Mac::parse(&config.bluetooth_mac).is_err();
-        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, timer_menu: false, sleep_timer: None, timer_generation: 0, timer_start_failed: false, timer_notebook_action: NotebookAction::KeepOn, section: Section::Connection, bluetooth_preview: None, flipper_ports: Vec::new(), busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, last_power: None, last_key_failure: None, setup_feedback: None, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
+        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, timer_menu: false, sleep_timer: None, timer_generation: 0, timer_start_failed: false, timer_notebook_action: NotebookAction::KeepOn, section: Section::Connection, bluetooth_preview: None, flipper_ports: Vec::new(), busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, last_power: None, last_key_failure: None, setup_feedback: None, input_menu_open: false, cast_view_open: false, cast: Arc::default(), cast_pending: false, cast_receivers: Vec::new(), cast_error: None, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -582,7 +669,9 @@ impl cosmic::Application for App {
     }
 
     fn subscription(&self) -> cosmic::iced::Subscription<Message> {
-        if self.popup.is_some() && self.settings && self.section == Section::Advanced {
+        if self.popup.is_some() && self.cast_view_open {
+            cosmic::iced::time::every(Duration::from_secs(1)).map(|_| Message::CastTick)
+        } else if self.popup.is_some() && self.settings && self.section == Section::Advanced {
             cosmic::iced::time::every(Duration::from_secs(1)).map(|_| Message::ScanFlipper)
         } else {
             cosmic::iced::Subscription::none()
@@ -591,7 +680,9 @@ impl cosmic::Application for App {
 
     fn view_window(&self, id: Id) -> Element<'_, Message> {
         if self.popup != Some(id) { return widget::text("").into(); }
-        let content: Element<'_, Message> = if self.timer_menu && self.pairing.is_none() {
+        let content: Element<'_, Message> = if self.cast_view_open {
+            self.cast_view()
+        } else if self.timer_menu && self.pairing.is_none() {
             self.timer_view().into()
         } else if !self.settings && self.pairing.is_none() {
             // Fixed-width card and footer inside a full-width centered viewport.
@@ -629,6 +720,8 @@ impl cosmic::Application for App {
             Message::Toggle => {
                 if let Some(id) = self.popup.take() {
                     self.timer_menu = false;
+                    self.input_menu_open = false;
+                    self.cast_view_open = false;
                     self.stop_keys();
                     self.cancel_pairing();
                     return destroy_popup(id);
@@ -642,7 +735,7 @@ impl cosmic::Application for App {
                 return Task::batch([get_popup(settings), self.prepare_remote()]);
             }
             Message::Closed(id) => {
-                if self.popup == Some(id) { self.popup = None; self.timer_menu = false; self.stop_keys(); self.cancel_pairing(); }
+                if self.popup == Some(id) { self.popup = None; self.timer_menu = false; self.input_menu_open = false; self.cast_view_open = false; self.stop_keys(); self.cancel_pairing(); }
             }
             Message::KeyDone(generation, result) => {
                 if generation == self.key_generation {
@@ -729,6 +822,28 @@ impl cosmic::Application for App {
                         .map_err(|error| format!("Sleep timer: {error}")))
                 }, |result| cosmic::Action::App(Message::PowerDone(result)));
             }
+            Message::TimerVerified(popup, ip, minutes, action, result) => {
+                self.busy = false;
+                if self.popup != Some(popup) || !self.timer_menu || self.ip().ok() != Some(ip) {
+                    return self.prepare_remote();
+                }
+                match result {
+                    Ok(pin) => {
+                        self.timer_generation = self.timer_generation.wrapping_add(1);
+                        self.sleep_timer = Some(SleepTimer {
+                            generation: self.timer_generation,
+                            deadline: Instant::now() + Duration::from_secs(minutes * 60),
+                            ip, pin,
+                            notebook_action: action,
+                        });
+                        return timer_tick(self.timer_generation);
+                    }
+                    Err(error) => {
+                        self.timer_start_failed = true;
+                        self.last_power = Some(format!("Cannot set sleep timer: {error}"));
+                    }
+                }
+            }
             Message::ScanFlipper => {
                 if self.settings && self.section == Section::Advanced {
                     return self.scan_flipper();
@@ -753,6 +868,7 @@ impl cosmic::Application for App {
             Message::CancelPair => { self.cancel_pairing(); self.status = "Pairing cancelled.".into(); self.setup_feedback = Some(self.status.clone()); }
             _ if self.pairing.is_some() => {}
             Message::TimerMenu => {
+                self.input_menu_open = false;
                 if self.settings || self.popup.is_none() || self.pending_keys != 0 { return Task::none(); }
                 self.stop_keys();
                 self.timer_menu = !self.timer_menu;
@@ -764,34 +880,31 @@ impl cosmic::Application for App {
                 if self.timer_menu && self.popup.is_some() { self.timer_notebook_action = action; }
             }
             Message::TimerSet(minutes) => {
-                if !self.timer_menu || self.popup.is_none() || !SLEEP_MINUTES.contains(&minutes) {
+                let Some(popup) = self.popup else { return Task::none(); };
+                if !self.timer_menu || !SLEEP_MINUTES.contains(&minutes) {
                     return Task::none();
                 }
-                let target = self.ip().and_then(|ip| remote::standby_pin(ip).map(|pin| (ip, pin)));
-                match target {
-                    Ok((ip, pin)) => {
-                        self.timer_generation = self.timer_generation.wrapping_add(1);
-                        self.sleep_timer = Some(SleepTimer {
-                            generation: self.timer_generation,
-                            deadline: Instant::now() + Duration::from_secs(minutes * 60),
-                            ip, pin,
-                            notebook_action: self.timer_notebook_action,
-                        });
-                        self.timer_start_failed = false;
-                        return timer_tick(self.timer_generation);
-                    }
+                let ip = match self.ip() {
+                    Ok(ip) => ip,
                     Err(error) => {
                         self.timer_start_failed = true;
                         self.last_power = Some(format!("Cannot set sleep timer: {error}"));
+                        return Task::none();
                     }
-                }
+                };
+                let action = self.timer_notebook_action;
+                self.timer_start_failed = false;
+                self.busy = true;
+                return Task::perform(remote::verify_timer_target(ip), move |result| {
+                    cosmic::Action::App(Message::TimerVerified(popup, ip, minutes, action, result))
+                });
             }
             Message::TimerOff => {
                 self.sleep_timer = None;
                 self.timer_notebook_action = NotebookAction::KeepOn;
                 self.timer_start_failed = false;
             }
-            Message::Settings => { self.stop_keys(); self.settings = !self.settings; self.section = Section::Connection; return self.prepare_remote(); }
+            Message::Settings => { self.input_menu_open = false; self.stop_keys(); self.settings = !self.settings; self.section = Section::Connection; return self.prepare_remote(); }
             Message::Section(section) => {
                 self.section = section;
                 if section == Section::Advanced { return self.scan_flipper(); }
@@ -842,7 +955,7 @@ impl cosmic::Application for App {
             }
             Message::Discover => return self.discover_network(),
             Message::Power => {
-                if self.pending_keys != 0 || self.settings || self.timer_menu || self.popup.is_none() { return Task::none(); }
+                if self.pending_keys != 0 || self.settings || self.timer_menu || self.cast_view_open || self.popup.is_none() { return Task::none(); }
                 self.sleep_timer = None;
                 let config = self.config.clone();
                 if let Ok(ip) = self.ip() {
@@ -877,11 +990,65 @@ impl cosmic::Application for App {
                     remote::status(ip).await
                 });
             }
+            Message::InputMenu if self.popup.is_some() && !self.settings && !self.timer_menu && !self.cast_view_open => {
+                self.input_menu_open = !self.input_menu_open;
+            }
+            Message::CloseInputMenu => self.input_menu_open = false,
             Message::Key(key) => {
-                if self.settings || self.timer_menu || self.popup.is_none() { return Task::none(); }
+                if self.settings || self.timer_menu || self.cast_view_open || self.popup.is_none() { return Task::none(); }
                 let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
+                self.input_menu_open = false;
                 return self.queue_key(ip, key);
             }
+            Message::OpenCast if self.popup.is_some() && !self.settings && !self.timer_menu => {
+                self.stop_keys();
+                self.input_menu_open = false;
+                self.cast_view_open = true;
+                if self.cast_receivers.is_empty() {
+                    return self.discover_cast();
+                }
+            }
+            Message::CloseCast if self.cast_view_open => {
+                self.cast_view_open = false;
+                return self.prepare_remote();
+            }
+            Message::DiscoverCast if self.cast_view_open => return self.discover_cast(),
+            Message::CastDiscovered(result) => {
+                self.cast_pending = false;
+                match result {
+                    Ok(receivers) if receivers.is_empty() => {
+                        self.cast_error = Some(self.tr("No Google Cast receivers found.", "Keine Google Cast-Empfänger gefunden.").into());
+                    }
+                    Ok(receivers) => self.cast_receivers = receivers,
+                    Err(error) => self.cast_error = Some(error),
+                }
+            }
+            Message::StartCast(receiver_id) if self.cast_view_open && !self.cast_pending => {
+                let Some(receiver) = self.cast_receivers.iter().find(|receiver| receiver.id == receiver_id).cloned() else {
+                    return Task::none();
+                };
+                self.cast_pending = true;
+                self.cast_error = None;
+                let cast = self.cast.clone();
+                return Task::perform(async move {
+                    start_cast(&cast, receiver, cast.discover()).await
+                }, |(result, refreshed)| cosmic::Action::App(Message::CastStarted(result, refreshed)));
+            }
+            Message::CastStarted(result, refreshed) => {
+                self.cast_pending = false;
+                if let Some(receivers) = refreshed {
+                    self.cast_receivers = receivers;
+                }
+                self.cast_error = result.err();
+            }
+            Message::StopCast if self.cast_view_open => {
+                let status = self.cast.status();
+                if status.active() {
+                    self.cast_error = self.cast.stop(&status.session_id).err().map(|error| error.to_string());
+                }
+            }
+            Message::InputMenu | Message::OpenCast | Message::CloseCast | Message::DiscoverCast |
+            Message::StartCast(_) | Message::StopCast | Message::CastTick => {}
             Message::OpenBluetoothSettings => {
                 return self.operation(async {
                     let mut child = tokio::process::Command::new("cosmic-settings").arg("bluetooth").spawn()
@@ -930,6 +1097,34 @@ impl cosmic::Application for App {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn expired_cast_selection_refreshes_without_switching_targets() {
+        let session = cosmic_ext_cast_applet::CastSession::default();
+        let receiver = cosmic_ext_cast_applet::ReceiverInfo {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            address: "192.0.2.1:8009".into(),
+        };
+        let moved = cosmic_ext_cast_applet::ReceiverInfo {
+            address: "192.0.2.2:8009".into(),
+            ..receiver.clone()
+        };
+
+        let (result, refreshed) = super::start_cast(&session, receiver, async { Ok(vec![moved]) }).await;
+
+        assert_eq!(result.unwrap_err(), "The selected receiver changed address or is no longer available.");
+        assert_eq!(refreshed.unwrap()[0].address, "192.0.2.2:8009");
+        assert_eq!(session.status().state, "idle");
+    }
+
+    #[tokio::test]
+    async fn embedded_cast_requires_a_discovered_receiver() {
+        let session = cosmic_ext_cast_applet::CastSession::default();
+
+        assert!(session.start("undiscovered-receiver").await.is_err());
+        assert_eq!(session.status().state, "idle");
+    }
+
     use super::*;
     #[test]
     fn sleep_timer_uses_deadline_and_rejects_stale_ticks() {

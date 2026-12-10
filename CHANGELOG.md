@@ -4,6 +4,12 @@
 
 - Detect a single connected Flipper Zero and offer an explicit USB IR wake action for the Capsule 3 Laser. Send the captured signal directly after authenticated standby, then check reported power.
 
+- Require a fresh PIN-bound power-on report before arming or replacing a sleep timer.
+
+- Reduce Cast lag by preparing four one-second segments before playback and keeping six seconds in the live playlist.
+
+- Embed the COSMIC Cast library in Nebula. Discover receivers, select a screen or window through the desktop portal, and stop casting from the remote popup. Choose **Cast** or **HDMI** from the Input button’s popover. Receiver buttons show the full device name and address on separate lines. Start another cast after stopping without manually searching for receivers again.
+
 - Reject duplicate applet instances before starting the UI or call monitor. Use a standard-library nonblocking file lock in the private user runtime directory, released automatically on process exit; keep CLI commands independent. Add isolated locking and restart regression tests.
 - Fix review findings: preserve unknown power on disconnected Status checks and label legacy unpinned status; avoid latching no-op standard KDE Connect interruptions, report journal termination and honor COSMIC Connect precedence on incoming journal events; register the newly saved IP instead of the previous draft target; confine staged uninstall to DESTDIR without sudo. Add regression tests for no-op restoration and staged uninstall.
 

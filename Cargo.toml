@@ -8,6 +8,7 @@ license = "MIT"
 repository = "https://github.com/gpkvt/cosmic-ext-nebula-applet"
 
 [dependencies]
+cosmic-ext-cast-applet = { git = "https://github.com/gpkvt/cosmic-ext-cast-applet.git", rev = "eaaea13aba02d598b3c86eb086291cd0f6bdf2ac" }
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git", rev = "93eb5d71aa748795465b2ec2e8f3f2f845c967ae", default-features = false, features = ["applet", "applet-token", "dbus-config", "tokio", "wayland", "winit"] }
 chromiacast = { path = "vendor/android-tv-remote" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time", "sync", "process"] }
