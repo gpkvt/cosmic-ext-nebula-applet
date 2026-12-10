@@ -16,6 +16,7 @@ pub struct Config {
     pub wifi_mac: String,
     pub broadcast: String,
     pub bluetooth_mac: String,
+    pub flipper_port: String,
     pub call_enabled: bool,
     pub call_mute: bool,
     pub call_pause: bool,
@@ -25,7 +26,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { ip: String::new(), wifi_mac: String::new(), broadcast: "255.255.255.255".into(), bluetooth_mac: String::new(), call_enabled: false, call_mute: true, call_pause: true, call_outgoing: false }
+        Self { ip: String::new(), wifi_mac: String::new(), broadcast: "255.255.255.255".into(), bluetooth_mac: String::new(), flipper_port: String::new(), call_enabled: false, call_mute: true, call_pause: true, call_outgoing: false }
     }
 }
 
@@ -87,7 +88,11 @@ impl Config {
         let broadcast = parse_destination(&self.broadcast)?.to_string();
         if self.call_enabled && ip.is_empty() { return Err("Call interruption needs a saved projector IP address.".into()); }
         if self.call_enabled && !self.call_pause && !self.call_mute { return Err("Select at least one call interruption action.".into()); }
-        Ok(Self { ip, wifi_mac, broadcast, bluetooth_mac, call_enabled: self.call_enabled, call_mute: self.call_mute, call_pause: self.call_pause, call_outgoing: self.call_outgoing })
+        let flipper_port = self.flipper_port.trim();
+        if !flipper_port.is_empty() && !crate::flipper::valid_port(flipper_port) {
+            return Err("Enter the Flipper Zero path under /dev/serial/by-id/.".into());
+        }
+        Ok(Self { ip, wifi_mac, broadcast, bluetooth_mac, flipper_port: flipper_port.into(), call_enabled: self.call_enabled, call_mute: self.call_mute, call_pause: self.call_pause, call_outgoing: self.call_outgoing })
     }
 
     pub fn path() -> Result<PathBuf, String> {
@@ -186,6 +191,7 @@ mod tests {
             wifi_mac: "02:12:34:56:78:9a".into(),
             broadcast: "192.168.1.255".into(),
             bluetooth_mac: "aa:bb:cc:dd:ee:ff".into(),
+            flipper_port: "/dev/serial/by-id/usb-Flipper_Devices_Inc._Fixture-if00".into(),
             call_enabled: true, call_pause: false, call_mute: true, call_outgoing: true,
         };
         let persisted = config.save_to(&path).unwrap();

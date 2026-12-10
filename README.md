@@ -140,6 +140,15 @@ The applet's Back button has been observed waking the projector. Power now reuse
 
 The remote contains no diagnostic text area. **Settings → Diag** shows the last power/wake result, key-delivery failures, call-monitor status and diagnostic actions. Status opens this tab directly.
 
+Open **Settings → Adv. → Flipper Zero**. Nebula detects a single connected
+Flipper Zero automatically. If multiple are connected, enter the desired path
+under `/dev/serial/by-id/`. Aim the Flipper at the Capsule 3 Laser and choose
+**Wake via Flipper**. The applet checks for authenticated standby before sending
+the captured Capsule 3 Laser NEC Power signal over the USB console. The
+Flipper’s Infrared screen can stay closed. The projector’s network remote must
+respond in standby. The desktop user needs existing access to the USB serial
+device. Close any other application using the Flipper serial console first.
+
 [Read the complete power and wake behavior](docs/remote-behavior.md#power-and-wake).
 
 ## Calls

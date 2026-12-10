@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Detect a single connected Flipper Zero and offer an explicit USB IR wake action for the Capsule 3 Laser. Send the captured signal directly after authenticated standby, then check reported power.
+
 - Add an optional COSMIC Cast integration to the remote view.
 
 - Reject duplicate applet instances before starting the UI or call monitor. Use a standard-library nonblocking file lock in the private user runtime directory, released automatically on process exit; keep CLI commands independent. Add isolated locking and restart regression tests.
