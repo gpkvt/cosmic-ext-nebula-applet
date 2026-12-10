@@ -28,7 +28,7 @@ The native COSMIC interface follows the system theme and provides English and Ge
 
 ## Screen and window casting
 
-Install [COSMIC Cast](https://github.com/gpkvt/cosmic-ext-cast-applet) alongside Nebula Remote to use **Cast screen or window** from the remote view. Select the projector and the screen or window in GNOME Network Displays. Casting uses receiver discovery independently of the remote’s saved projector address and pairing.
+Install [COSMIC Cast](https://github.com/gpkvt/cosmic-ext-cast-applet) alongside Nebula Remote to use **Cast screen or window** from the remote view. Select the projector in the COSMIC Cast window and choose a screen or window in the desktop picker. Casting uses receiver discovery independently of the remote’s saved projector address and pairing.
 
 ## Installation
 
