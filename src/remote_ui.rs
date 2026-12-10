@@ -52,15 +52,6 @@ fn navigation_key(icon: widget::icon::Handle, label: &'static str, tooltip: &'st
     widget::tooltip(button, widget::text(tooltip), widget::tooltip::Position::Top).into()
 }
 
-// A symbolic source icon (arrow entering an open circle). Use the native
-// icon widget so the foreground follows COSMIC's button interaction states.
-fn input_icon() -> widget::icon::Handle {
-    const SOURCE_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="none" stroke="#000000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 4.1 A6 6 0 1 1 4.6 11.9"/><path d="M1 8 H9 M6 5 L9 8 L6 11"/></g></svg>"##;
-    let mut icon = widget::icon::from_svg_bytes(SOURCE_ICON);
-    icon.symbolic = true;
-    icon
-}
-
 fn column_heading(label: &'static str) -> Element<'static, Message> {
     widget::container(widget::text::caption(label)).center_x(Length::Fixed(COLUMN_WIDTH)).into()
 }
@@ -112,7 +103,7 @@ fn action_button(label: &'static str, message: Message, enabled: bool) -> Elemen
     widget::button::standard(label).on_press_maybe(enabled.then_some(message)).into()
 }
 
-pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wake: bool, can_status: bool, german: bool, pending_keys: usize, countdown: Option<String>) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
+pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wake: bool, can_status: bool, german: bool, pending_keys: usize, countdown: Option<String>, input_menu_open: bool) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
         let tr = |en: &'static str, de: &'static str| if german { de } else { en };
         let timer_active = countdown.is_some();
         let caption = countdown.unwrap_or_else(|| if paired {
@@ -137,6 +128,30 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
                 .push(key("▶", Key::Right, DIRECTION_KEY, DIRECTION_KEY, false)))
             .push(widget::Row::new().spacing(key_gap)
                 .push(spacer()).push(key("▼", Key::Down, DIRECTION_KEY, DIRECTION_KEY, false)).push(spacer()));
+        let input_label = widget::Row::new().spacing(3).align_y(cosmic::iced::Alignment::Center)
+            .push(widget::text(tr("Input", "Quelle")).size(NAV_LABEL_SIZE))
+            .push(widget::icon::from_name(if input_menu_open { "pan-up-symbolic" } else { "pan-down-symbolic" })
+                .icon().size(NAV_ICON_SIZE));
+        let input_button = shaped_key(input_label.into(), Message::InputMenu, true, COLUMN_WIDTH, 44.0, false,
+            [key_radius(COLUMN_WIDTH, 44.0); 4]);
+        let mut input = widget::popover(input_button);
+        if input_menu_open {
+            let item = |label, message, enabled: bool| widget::button::custom(widget::text(label))
+                .class(widget::button::ButtonClass::MenuItem)
+                .width(Length::Fill)
+                .padding([key_gap, row_gap])
+                .on_press_maybe(enabled.then_some(message));
+            let items = widget::Column::new().width(Length::Fixed(COLUMN_WIDTH - 2.0 * f32::from(key_gap)))
+                .push(item("HDMI", Message::Key(Key::Input), keys_available))
+                .push(item("Cast", Message::OpenCast, true));
+            input = input
+                .position(widget::popover::Position::Point(cosmic::iced::Point::new(
+                    0.0,
+                    44.0 + f32::from(key_gap),
+                )))
+                .on_close(Message::CloseInputMenu)
+                .popup(widget::container(items).padding(key_gap).class(rounded_surface(12.0, false)));
+        }
         let body = widget::Column::new().spacing(group_gap).width(Length::Fill).align_x(cosmic::iced::Alignment::Center)
             .push(widget::text::title3("NEBULA"))
             .push(widget::text::caption(caption))
@@ -145,13 +160,12 @@ pub(crate) fn view(available: bool, power_available: bool, paired: bool, can_wak
                 .width(Length::Fixed(PAD_DIAMETER)).height(Length::Fixed(PAD_DIAMETER))
                 .center_x(Length::Fixed(PAD_DIAMETER)).center_y(Length::Fixed(PAD_DIAMETER))
                 .class(rounded_surface(PAD_DIAMETER / 2.0, true)))
-            .push(widget::Row::new().spacing(row_gap)
+            .push(widget::Row::new().spacing(row_gap).align_y(cosmic::iced::Alignment::Center)
                 .push(navigation_key(widget::icon::from_name("edit-undo-symbolic").handle(),
                     tr("Back", "Zurück"), tr("Back", "Zurück"), Key::Back, keys_available))
                 .push(navigation_key(widget::icon::from_name("go-home-symbolic").handle(),
                     tr("Home", "Start"), tr("Home", "Start"), Key::Home, keys_available))
-                .push(navigation_key(input_icon(), tr("Input", "Quelle"),
-                    tr("Input selection", "Eingangsquelle"), Key::Input, keys_available)))
+                .push(input))
             .push(widget::Row::new().spacing(row_gap)
                 .push(rocker(tr("VOL", "LAUTST."), Key::VolumeUp, Key::VolumeDown, keys_available, key_gap))
                 .push(widget::Column::new().spacing(key_gap)
