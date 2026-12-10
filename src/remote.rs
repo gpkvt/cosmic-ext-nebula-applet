@@ -809,22 +809,21 @@ pub async fn wake_bluetooth(ip: Option<Ipv4Addr>, mac: Mac) -> KeyResult {
 }
 
 // One bounded, authenticated network recheck after a transport wake attempt.
-// Unlike the old four-second CLI path, allow the complete handshake timeout.
-/// Explicit Flipper action for a user-prepared IR remote. The saved button
-/// may toggle power, so only a live, pinned standby report permits the press.
+/// Explicit Flipper action for the Capsule 3 Laser IR signal. Because it
+/// toggles power, only a live, pinned standby report permits transmission.
 pub async fn wake_flipper(ip: Ipv4Addr, port: String) -> KeyResult {
     let remote = connect_power(ip).await?;
     if !remote.is_connected() || remote.powered_on() {
         close(remote).await;
-        return Err("Flipper wake requires confirmed standby. No button sent.".into());
+        return Err("Flipper wake requires confirmed standby. No IR command sent.".into());
     }
     let (remote, result) = tokio::task::spawn_blocking(move || {
-        let result = crate::flipper::press_ok(&port, || remote.is_connected() && !remote.powered_on());
+        let result = crate::flipper::transmit_power(&port, || remote.is_connected() && !remote.powered_on());
         (remote, result)
     }).await.map_err(|error| format!("Flipper wake worker stopped: {error}"))?;
     close(remote).await;
     let report = match result {
-        Ok(()) => "Flipper accepted one short OK press.".to_owned(),
+        Ok(()) => "Flipper accepted the Capsule 3 Laser IR command.".to_owned(),
         Err(error) => error,
     };
     match recheck_wake(ip).await {

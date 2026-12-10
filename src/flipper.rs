@@ -1,14 +1,20 @@
-//! Local USB serial control for an explicitly prepared Flipper IR remote.
+//! Local USB serial control for the Capsule 3 Laser IR remote.
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{FileTypeExt, OpenOptionsExt},
+    },
     path::Path,
     time::{Duration, Instant},
 };
 
 const PORT_DIR: &str = "/dev/serial/by-id";
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
+// Captured Capsule 3 Laser Power entry from Nebular.ir: NEC address
+// 88 00 00 00, command 10 00 00 00 (little-endian fields).
+const CAPSULE_3_LASER_POWER: &str = "ir tx NEC 88 10";
 
 pub(crate) fn valid_port(port: &str) -> bool {
     let path = Path::new(port);
@@ -25,7 +31,46 @@ pub(crate) fn valid_port(port: &str) -> bool {
             })
 }
 
-pub(crate) fn press_ok(port: &str, confirmed_standby: impl FnOnce() -> bool) -> Result<(), String> {
+/// List attached Flipper serial devices without opening their consoles.
+pub async fn available_ports() -> Vec<String> {
+    tokio::task::spawn_blocking(|| {
+        let Ok(entries) = std::fs::read_dir(PORT_DIR) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                let name = path.to_str()?;
+                (valid_port(name)
+                    && path
+                        .metadata()
+                        .is_ok_and(|metadata| metadata.file_type().is_char_device()))
+                .then(|| name.to_owned())
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Use the configured port if it is connected, or auto-select only when one is present.
+pub fn select_port<'a>(ports: &'a [String], configured: &str) -> Option<&'a str> {
+    if configured.is_empty() {
+        let [port] = ports else { return None };
+        Some(port)
+    } else {
+        ports
+            .iter()
+            .find(|port| port.as_str() == configured)
+            .map(String::as_str)
+    }
+}
+
+pub(crate) fn transmit_power(
+    port: &str,
+    confirmed_standby: impl FnOnce() -> bool,
+) -> Result<(), String> {
     if !valid_port(port) {
         return Err("Select the Flipper Zero USB serial path in Advanced settings.".into());
     }
@@ -58,13 +103,13 @@ pub(crate) fn press_ok(port: &str, confirmed_standby: impl FnOnce() -> bool) -> 
         ));
     }
 
-    let result = send_ok(|command| exchange(&mut device, command), confirmed_standby);
+    let result = send_power(|command| exchange(&mut device, command), confirmed_standby);
     // Restore the terminal even when the command outcome is unknown.
     unsafe { libc::tcsetattr(fd, libc::TCSANOW, &previous) };
     result
 }
 
-fn send_ok(
+fn send_power(
     mut exchange: impl FnMut(&str) -> Result<String, String>,
     confirmed_standby: impl FnOnce() -> bool,
 ) -> Result<(), String> {
@@ -73,19 +118,22 @@ fn send_ok(
         return Err("The USB device did not return Flipper firmware information.".into());
     }
     if !confirmed_standby() {
-        return Err(
-            "Authenticated standby is no longer established. No Flipper button sent.".into(),
-        );
+        return Err("Authenticated standby is no longer established. No IR command sent.".into());
     }
-    for command in [
-        "input send ok press",
-        "input send ok short",
-        "input send ok release",
-    ] {
-        // An ambiguous write is never repeated.
-        exchange(command).map_err(|error| format!("Flipper button outcome unknown: {error}"))?;
+    // Official Flipper firmware returns to the prompt without printing on
+    // success. A busy emitter or uncertain serial write must not be retried.
+    let response = exchange(CAPSULE_3_LASER_POWER)
+        .map_err(|error| format!("Flipper IR outcome unknown: {error}"))?;
+    if response
+        .split_once(">: ")
+        .is_some_and(|(output, _)| output.trim().is_empty())
+    {
+        Ok(())
+    } else if response.to_ascii_lowercase().contains("infrared is busy") {
+        Err("Flipper infrared is busy. Close any active IR operation and try again.".into())
+    } else {
+        Err("Flipper returned an unexpected IR response. Transmission was not confirmed.".into())
     }
-    Ok(())
 }
 
 fn exchange(device: &mut File, command: &str) -> Result<String, String> {
@@ -166,13 +214,31 @@ mod tests {
     }
 
     #[test]
-    fn sends_one_short_press_only_after_confirmed_standby() {
+    fn auto_selection_requires_one_device_and_respects_manual_override() {
+        let first = "/dev/serial/by-id/usb-Flipper_Devices_Inc._FixtureA-if00";
+        let second = "/dev/serial/by-id/usb-Flipper_Devices_Inc._FixtureB-if00";
+        assert_eq!(select_port(&[], ""), None);
+        let ports = vec![first.to_owned()];
+        assert_eq!(select_port(&ports, ""), Some(first));
+        assert_eq!(select_port(&ports, second), None);
+        let ports = vec![first.to_owned(), second.to_owned()];
+        assert_eq!(select_port(&ports, ""), None);
+        assert_eq!(select_port(&ports, second), Some(second));
+    }
+
+    #[test]
+    fn sends_the_captured_signal_once_and_only_after_confirmed_standby() {
         for standby in [false, true] {
             let mut commands = Vec::new();
-            let result = send_ok(
+            let result = send_power(
                 |command| {
                     commands.push(command.to_owned());
-                    Ok("firmware".into())
+                    Ok(if command == "info device" {
+                        "firmware"
+                    } else {
+                        "\r\n>: "
+                    }
+                    .into())
                 },
                 || standby,
             );
@@ -181,11 +247,7 @@ mod tests {
             assert_eq!(
                 &commands[1..],
                 if standby {
-                    &[
-                        "input send ok press",
-                        "input send ok short",
-                        "input send ok release",
-                    ][..]
+                    &["ir tx NEC 88 10"][..]
                 } else {
                     &[][..]
                 }
@@ -194,23 +256,25 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_button_write_is_never_replayed() {
-        let mut commands = Vec::new();
-        let result = send_ok(
-            |command| {
-                commands.push(command.to_owned());
-                if command.ends_with("short") {
-                    Err("Disconnected.".into())
-                } else {
-                    Ok("firmware".into())
-                }
-            },
-            || true,
-        );
-        assert!(result.unwrap_err().contains("outcome unknown"));
-        assert_eq!(
-            commands,
-            ["info device", "input send ok press", "input send ok short"]
-        );
+    fn busy_or_ambiguous_ir_transmission_is_never_replayed() {
+        for response in [
+            Ok("INFRARED is busy. Exiting.\r\n>: ".to_owned()),
+            Err("Disconnected.".to_owned()),
+        ] {
+            let mut commands = Vec::new();
+            let result = send_power(
+                |command| {
+                    commands.push(command.to_owned());
+                    if command.starts_with("ir tx ") {
+                        response.clone()
+                    } else {
+                        Ok("firmware".into())
+                    }
+                },
+                || true,
+            );
+            assert!(result.is_err());
+            assert_eq!(commands, ["info device", "ir tx NEC 88 10"]);
+        }
     }
 }

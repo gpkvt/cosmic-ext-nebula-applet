@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add an explicit Flipper Zero USB IR action for a prepared saved remote. Require authenticated standby immediately before activating the highlighted button, then check reported power.
+- Detect a single connected Flipper Zero and offer an explicit USB IR wake action for the Capsule 3 Laser. Send the captured signal directly after authenticated standby, then check reported power.
 
 - Reject duplicate applet instances before starting the UI or call monitor. Use a standard-library nonblocking file lock in the private user runtime directory, released automatically on process exit; keep CLI commands independent. Add isolated locking and restart regression tests.
 - Fix review findings: preserve unknown power on disconnected Status checks and label legacy unpinned status; avoid latching no-op standard KDE Connect interruptions, report journal termination and honor COSMIC Connect precedence on incoming journal events; register the newly saved IP instead of the previous draft target; confine staged uninstall to DESTDIR without sudo. Add regression tests for no-op restoration and staged uninstall.
