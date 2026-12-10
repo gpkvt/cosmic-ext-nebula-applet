@@ -140,6 +140,7 @@ pub struct App {
     timer_notebook_action: NotebookAction,
     section: Section,
     bluetooth_preview: Option<Mac>,
+    flipper_ports: Vec<String>,
     busy: bool,
     key_session: Option<remote::KeySession>,
     key_generation: u64,
@@ -172,7 +173,7 @@ pub enum Message {
     Section(Section), Discover, Discovered(Result<Vec<Ipv4Addr>, String>), Select(Ipv4Addr),
     Power, PowerDone((bool, Result<String, String>)), Status, Key(Key), KeyDone(u64, Result<String, String>), KeySessionEnded(u64), ProbeBluetooth, Done(Result<String, String>),
     DiscoverBluetooth, BluetoothDiscovered(Result<Vec<bluetooth::Candidate>, String>), SelectBluetooth(Mac),
-    SaveBluetooth, OpenBluetoothSettings, FlipperPort(String), WakeFlipper,
+    SaveBluetooth, OpenBluetoothSettings, FlipperPort(String), ScanFlipper, FlipperScanned(Id, Vec<String>), WakeFlipper,
     Pair, PairStarted(Result<Pairing, String>), PairFinished(Result<String, String>), Pin(String), ConfirmPair, CancelPair, Forget,
 }
 
@@ -476,6 +477,20 @@ impl App {
             .push(self.settings_action(self.button(self.tr("Test pause and mute", "Pause und Stumm testen"), Message::InterruptNow, available && self.ip().is_ok_and(remote::has_identity))))
     }
 
+    fn selected_flipper(&self) -> Option<&str> {
+        if self.draft.flipper_port.trim() != self.config.flipper_port {
+            return None;
+        }
+        cosmic_ext_nebula_applet::flipper::select_port(&self.flipper_ports, &self.config.flipper_port)
+    }
+
+    fn scan_flipper(&self) -> AppTask {
+        let Some(popup) = self.popup else { return Task::none(); };
+        Task::perform(cosmic_ext_nebula_applet::flipper::available_ports(), move |ports| {
+            cosmic::Action::App(Message::FlipperScanned(popup, ports))
+        })
+    }
+
     fn advanced_view(&self, available: bool) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
         widget::Column::new().spacing(12).width(Length::Fill)
             .push(widget::text::heading(self.tr("Wake-on-WLAN", "Wake-on-WLAN")))
@@ -491,15 +506,14 @@ impl App {
             .push(widget::text::caption(self.tr("Power checks the registered network remote first. If unavailable, wake may use the saved paired Bluetooth device, then recheck the network or try WoWLAN if Bluetooth fails. Bluetooth may activate audio profiles.", "Ein / Aus prüft zuerst die registrierte Netzwerkfernbedienung. Falls nicht verfügbar, kann Aufwecken Bluetooth nutzen, das Netzwerk erneut prüfen oder bei Bluetooth-Fehler WoWLAN versuchen. Audioprofile können aktiviert werden.")))
             .push(widget::divider::horizontal::default())
             .push(widget::text::heading("Flipper Zero"))
-            .push(widget::text::caption(self.tr("USB serial path (blank disables Flipper wake)", "USB-Seriell-Pfad (leer deaktiviert Flipper-Aufwecken)")))
+            .push(widget::text::caption(self.tr("USB serial path (blank = automatic)", "USB-Seriell-Pfad (leer = automatisch)")))
             .push(widget::text_input("/dev/serial/by-id/usb-Flipper_Devices_Inc.…-if00", &self.draft.flipper_port)
                 .width(Length::Fill).on_input(Message::FlipperPort))
             .push(widget::text::caption(self.tr(
-                "Aim the Flipper at the projector and highlight Power on the saved IR remote. Nebula checks for standby before pressing OK.",
-                "Flipper auf den Projektor richten und Power auf der gespeicherten IR-Fernbedienung auswählen. Nebula prüft den Standby vor dem OK-Tastendruck.")))
+                "Aim the Flipper at your Capsule 3 Laser. Nebula checks for standby before sending infrared over USB.",
+                "Flipper auf den Capsule 3 Laser richten. Nebula prüft den Standby vor dem Infrarotbefehl über USB.")))
             .push(self.settings_action(self.button(self.tr("Wake via Flipper", "Mit Flipper aufwecken"), Message::WakeFlipper,
-                available && !self.config.flipper_port.is_empty() && self.draft.flipper_port == self.config.flipper_port
-                    && self.ip().is_ok_and(remote::has_identity))))
+                available && self.selected_flipper().is_some() && self.ip().is_ok_and(remote::has_identity))))
             .push(widget::divider::horizontal::default())
             .push(widget::text::heading(self.tr("Network pairing", "Netzwerkkopplung")))
             .push(self.settings_action(self.button(self.tr("Re-register remote", "Fernbedienung neu registrieren"), Message::Pair, available && self.ip().is_ok())))
@@ -560,11 +574,19 @@ impl cosmic::Application for App {
         };
         let status = String::new();
         let settings = !local_ip(&config.ip).is_ok_and(remote::has_identity) && config.wifi_mac.is_empty() && Mac::parse(&config.bluetooth_mac).is_err();
-        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, timer_menu: false, sleep_timer: None, timer_generation: 0, timer_start_failed: false, timer_notebook_action: NotebookAction::KeepOn, section: Section::Connection, bluetooth_preview: None, busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, last_power: None, last_key_failure: None, setup_feedback: None, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
+        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, timer_menu: false, sleep_timer: None, timer_generation: 0, timer_start_failed: false, timer_notebook_action: NotebookAction::KeepOn, section: Section::Connection, bluetooth_preview: None, flipper_ports: Vec::new(), busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, last_power: None, last_key_failure: None, setup_feedback: None, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
     }
 
     fn view(&self) -> Element<'_, Message> {
         self.core.applet.icon_button("video-display-symbolic").on_press(Message::Toggle).into()
+    }
+
+    fn subscription(&self) -> cosmic::iced::Subscription<Message> {
+        if self.popup.is_some() && self.settings && self.section == Section::Advanced {
+            cosmic::iced::time::every(Duration::from_secs(1)).map(|_| Message::ScanFlipper)
+        } else {
+            cosmic::iced::Subscription::none()
+        }
     }
 
     fn view_window(&self, id: Id) -> Element<'_, Message> {
@@ -707,6 +729,14 @@ impl cosmic::Application for App {
                         .map_err(|error| format!("Sleep timer: {error}")))
                 }, |result| cosmic::Action::App(Message::PowerDone(result)));
             }
+            Message::ScanFlipper => {
+                if self.settings && self.section == Section::Advanced {
+                    return self.scan_flipper();
+                }
+            }
+            Message::FlipperScanned(popup, ports) => {
+                if self.popup == Some(popup) { self.flipper_ports = ports; }
+            }
             _ if self.busy => {}
             Message::Pin(pin) if self.pairing.is_some() => {
                 if pin.len() <= 6 && pin.bytes().all(|b| b.is_ascii_hexdigit()) { self.pin = pin; }
@@ -762,18 +792,19 @@ impl cosmic::Application for App {
                 self.timer_start_failed = false;
             }
             Message::Settings => { self.stop_keys(); self.settings = !self.settings; self.section = Section::Connection; return self.prepare_remote(); }
-            Message::Section(section) => { self.section = section; }
+            Message::Section(section) => {
+                self.section = section;
+                if section == Section::Advanced { return self.scan_flipper(); }
+            }
             Message::Ip(ip) => { self.draft.ip = ip; self.persist_settings(false); }
             Message::WifiMac(mac) => { self.draft.wifi_mac = mac; self.persist_settings(false); }
             Message::Broadcast(destination) => { self.draft.broadcast = destination; self.persist_settings(false); }
             Message::FlipperPort(port) => { self.draft.flipper_port = port; self.persist_settings(false); }
-            Message::WakeFlipper if self.popup.is_some() && self.settings && self.section == Section::Advanced
-                && !self.config.flipper_port.is_empty() && self.draft.flipper_port == self.config.flipper_port =>
-            {
+            Message::WakeFlipper if self.popup.is_some() && self.settings && self.section == Section::Advanced => {
+                let Some(port) = self.selected_flipper().map(str::to_owned) else { return Task::none(); };
                 let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
                 self.sleep_timer = None;
                 let keys = self.take_keys();
-                let port = self.config.flipper_port.clone();
                 self.section = Section::Diagnostics;
                 self.busy = true;
                 return Task::perform(async move {
