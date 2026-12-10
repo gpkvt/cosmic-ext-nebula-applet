@@ -4,7 +4,7 @@ A native COSMIC panel remote for the **Anker Nebula Capsule 3 Laser** and compat
 
 Control your projector over the local network, optionally use Bluetooth-assisted wake, and pause or mute playback on incoming KDE Connect calls.
 
-No cloud account, ADB, separate daemon, root privileges or third-party system binaries are needed at runtime.
+The projector controls run locally as the desktop user.
 
 > **Compatibility:** hardware support is still being verified. Wake-on-WLAN and Bluetooth-assisted wake depend on firmware and standby mode. Sending a packet or opening a connection does not prove that the projector woke.
 
@@ -25,6 +25,12 @@ No cloud account, ADB, separate daemon, root privileges or third-party system bi
 | Call interruption | Optionally pauses/mutes incoming and outgoing calls; restores after verified call end |
 
 The native COSMIC interface follows the system theme and provides English and German primary labels, with Connect, Calls, Adv. and Diag settings.
+
+## Screen and window casting
+
+Open **Input** in the remote view and choose **Cast**. Select a Google Cast receiver in the Nebula popup, then choose a screen or window in the desktop picker. Each receiver button shows the device name and address on separate lines. To end sharing, reopen the casting controls and select **Stop casting**. Closing the popup leaves the stream running. After stopping, select a receiver again to start another cast. Nebula refreshes expired discovery automatically when you select a receiver.
+
+Nebula links the [COSMIC Cast](https://github.com/gpkvt/cosmic-ext-cast-applet) Rust library directly. Casting requires the desktop ScreenCast portal with PipeWire and the [distribution GStreamer runtime packages](https://github.com/gpkvt/cosmic-ext-cast-applet/tree/feature/in-process-cast-library#installation). Receiver discovery is independent of the remote’s saved projector address and pairing. Allow the receiver to connect to the notebook on TCP port 17890 for the live video stream. [Cast setup and troubleshooting](docs/casting.md)
 
 ## Installation
 
@@ -104,7 +110,8 @@ Network registration and Bluetooth device selection require explicit confirmatio
 | --- | --- |
 | Power | Wake or standby, depending on reported state |
 | Directional wheel | Up, down, left, right and OK |
-| Back / Home / Input | Android navigation and TV input selection (Input uses an arrow-in-circle icon and label) |
+| Back / Home | Android navigation |
+| Input | Choose **HDMI** to open the projector’s input menu, or **Cast** to share a screen or window |
 | VOL +/− | Volume up/down |
 | Mute / TV settings icons | Toggle sound or open Android TV settings |
 | PROG +/− | Channel up/down |
@@ -112,11 +119,11 @@ Network registration and Bluetooth device selection require explicit confirmatio
 | Settings / Status | Configuration and projector status |
 | Timer | Set, replace or cancel the sleep timer |
 
-Input and program keys use standard Android keycodes; the projector or foreground app may ignore them. Vendor-specific autofocus, keystone, brightness, direct HDMI selection, application shortcuts and text entry are not implemented.
+The Remote v2 connection reports power and volume but does not expose the active input to this applet. Input and program keys use standard Android keycodes; the projector or foreground app may ignore them. Vendor-specific autofocus, keystone, brightness, direct HDMI selection, application shortcuts and text entry are not implemented.
 
 ### Sleep timer
 
-Open **Timer** below the remote and select 15, 30, 45, 60, 90 or 120 minutes. An active timer is marked by **Timer •**, and its live countdown replaces the registration caption directly below NEBULA. Reopen the menu to cancel it or choose another duration. Choosing a new duration replaces the previous timer.
+Open **Timer** below the remote and select 15, 30, 45, 60, 90 or 120 minutes. An active timer is marked by **Timer •**, and its live countdown replaces the registration caption directly below NEBULA. Reopen the menu to cancel it or choose another duration. Selecting a duration checks that the PIN-registered projector reports power on. The timer starts or replaces a previous timer after that check succeeds.
 
 Before selecting a duration, choose the notebook action: **Keep on** (default), **Suspend** or **Shut down**. The duration button arms both actions together; changing the selection alone does not alter an already armed timer. Save your work before arming notebook shutdown. The notebook action is requested through systemd-logind only after the original projector explicitly reports standby (including if it is already asleep). If standby is unconfirmed or the projector cannot be reached, no notebook power request is made. Local authorization and inhibitors may prevent the notebook action; no sudo, forced shutdown or retries are used. This does not change independent system idle/lid policies.
 
@@ -136,6 +143,8 @@ The applet's Back button has been observed waking the projector. Power now reuse
 
 The remote contains no diagnostic text area. **Settings → Diag** shows the last power/wake result, key-delivery failures, call-monitor status and diagnostic actions. Status opens this tab directly.
 
+### Flipper Zero infrared
+
 Open **Settings → Adv. → Flipper Zero**. Nebula detects a single connected
 Flipper Zero automatically. If multiple are connected, enter the desired path
 under `/dev/serial/by-id/`. Aim the Flipper at the Capsule 3 Laser and choose
@@ -144,6 +153,11 @@ the captured Capsule 3 Laser NEC Power signal over the USB console. The
 Flipper’s Infrared screen can stay closed. The projector’s network remote must
 respond in standby. The desktop user needs existing access to the USB serial
 device. Close any other application using the Flipper serial console first.
+
+To use the remote directly on a Flipper, upload the `.ir` file to
+**qFlipper → File Manager → SD Card → infrared**. On the Flipper, open
+**Infrared → Saved Remotes → Nebular**. The saved **Power** button toggles the
+projector. [Download the saved Capsule 3 Laser remote](data/infrared/Nebular.ir).
 
 [Read the complete power and wake behavior](docs/remote-behavior.md#power-and-wake).
 
@@ -264,6 +278,8 @@ This runs the installation restart-helper tests and locked Rust workspace checks
 
 Cargo fetches the build dependencies. The Android TV protocol module is [vendored](vendor/android-tv-remote/README.md) at a documented upstream revision; the lockfile is committed.
 
+- [Architecture, Rust and COSMIC UI guidelines](docs/development.md)
+- [Cast plugin and protocol reference](docs/casting.md)
 - [Detailed remote, network and wake behavior](docs/remote-behavior.md)
 - [Changelog](CHANGELOG.md)
 - [COSMIC libcosmic](https://github.com/pop-os/libcosmic)

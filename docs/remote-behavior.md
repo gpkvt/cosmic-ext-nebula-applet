@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-This document supplements the installation and everyday usage guide with transport behavior, safety constraints and controlled hardware tests.
+This document supplements the installation and everyday usage guide with transport behavior, safety constraints and controlled hardware tests. [Applet development and UI guidelines](development.md) · [Cast integration](casting.md)
 
 ## Remote session lifecycle
 
@@ -42,7 +42,7 @@ Immediately before writing a guarded key, the transport rechecks the latest repo
 
 ### Sleep timer
 
-Selecting a duration explicitly authorizes one future standby operation for the saved PIN-bound network target. The in-memory countdown continues with the popup closed; it does not survive process restart and does not count system suspend time. Replacement and cancellation invalidate pending ticks. Manual Power, a changed saved network address, registration or forgetting the identity cancels the timer. At expiry wait for existing remote work to finish, close the interactive session, then use a fresh connection with the original certificate digest. The same digest is required for the existing guarded standby retry. Standby or unknown power never selects any wake path. Results are retained in Diag.
+Selecting a duration explicitly authorizes one future standby operation for the saved PIN-bound network target. A fresh connection must authenticate the saved projector and report power on before the countdown begins. The arming check sends no power or wake commands. The in-memory countdown continues with the popup closed; it does not survive process restart and does not count system suspend time. Replacement and cancellation invalidate pending ticks. Manual Power, a changed saved network address, registration or forgetting the identity cancels the timer. At expiry wait for existing remote work to finish, close the interactive session, then use a fresh connection with the original certificate digest. The same digest is required for the existing guarded standby retry. Standby or unknown power never selects any wake path. Results are retained in Diag.
 
 The notebook action is captured when the duration is selected. Keep on is the default for a new timer. The standby operation must finish successfully with an explicit authenticated standby report before any notebook request is made; disconnect, unknown state and still-on outcomes cannot authorize it. Suspend and PowerOff use the normal `org.freedesktop.login1.Manager` D-Bus methods with interactive authorization disabled. No elevation, force flags, inhibitor override requests or retries are used; logind may reject requests according to local policy. The applet reports request acceptance rather than claiming the notebook actually powered off. Diagnostics are in memory. Independent system suspend/shutdown policies are not changed.
 
@@ -51,6 +51,42 @@ The notebook action is captured when the duration is selected. Keep on is the de
 When a pinned interactive connection reports standby, send Android BACK (4) through the same transmit_key path as the ordinary Back button, without closing or reconnecting first. When no suitable session exists, prepare the normal interactive connection. Any definitely-unsent retry must recheck pinned standby; no ambiguous or flushed BACK is replayed.
 
 The applet's Back button has been observed waking the projector; the Power action's wake outcome must still be verified by a reported power-on state. If the expected power event is absent, recheck with a fresh pinned handshake without repeating BACK.
+
+### Flipper Zero infrared
+
+**Settings → Adv. → Wake via Flipper** is a separate, explicit action. Nebula
+detects a single attached Flipper by its stable USB serial path. A configured
+path selects that unit when several are attached. The Flipper only needs to be
+connected over USB and aimed at the projector.
+
+The Capsule 3 Laser **Power** entry in the bundled Flipper remote is NEC
+address `0x88`, command `0x10`. Nebula transmits it through the documented
+Flipper USB console. Because the signal toggles power, Nebula requires a fresh
+PIN-bound standby report and checks the session again immediately before
+transmitting. If the projector is awake, disconnected, or too deeply asleep
+to answer, the applet sends no IR. After the command, it checks for a power-on
+report and records the result in Diag. An uncertain transmission is never
+retried. [Captured Flipper remote](../data/infrared/Nebular.ir).
+
+#### Captured Capsule 3 Laser IR codes
+
+These hexadecimal values come from the four-byte little-endian fields in the saved remote. Button names match the capture. [Nebular.ir](../data/infrared/Nebular.ir)
+
+| Button | Protocol | Address | Command |
+| --- | --- | --- | --- |
+| Power | NEC | `0x88` | `0x10` |
+| Ok | NEC | `0x88` | `0x50` |
+| Back | NEC | `0x88` | `0x18` |
+| Settings | NEC | `0x88` | `0x1A` |
+| Up | NEC | `0x88` | `0x17` |
+| Down | NEC | `0x88` | `0x16` |
+| Left | NEC | `0x88` | `0x4F` |
+| Right | NEC | `0x88` | `0x51` |
+| Home | NEC | `0x88` | `0x19` |
+| Plus | NEC | `0x88` | `0x1C` |
+| Minus | NEC | `0x88` | `0x46` |
+| Calibrate | NEC | `0x88` | `0x48` |
+| Voice | NEC | `0x88` | `0x45` |
 
 ### Bluetooth-assisted fallback
 
