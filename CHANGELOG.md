@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an optional COSMIC Cast integration to the remote view.
+
 - Reject duplicate applet instances before starting the UI or call monitor. Use a standard-library nonblocking file lock in the private user runtime directory, released automatically on process exit; keep CLI commands independent. Add isolated locking and restart regression tests.
 - Fix review findings: preserve unknown power on disconnected Status checks and label legacy unpinned status; avoid latching no-op standard KDE Connect interruptions, report journal termination and honor COSMIC Connect precedence on incoming journal events; register the newly saved IP instead of the previous draft target; confine staged uninstall to DESTDIR without sudo. Add regression tests for no-op restoration and staged uninstall.
 

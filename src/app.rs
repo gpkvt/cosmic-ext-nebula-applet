@@ -149,6 +149,8 @@ pub struct App {
     last_power: Option<String>,
     last_key_failure: Option<String>,
     setup_feedback: Option<String>,
+    cast_opening: bool,
+    cast_error: Option<String>,
     candidates: Vec<Ipv4Addr>,
     bluetooth_candidates: Vec<bluetooth::Candidate>,
     pairing: Option<Pairing>,
@@ -173,6 +175,7 @@ pub enum Message {
     Power, PowerDone((bool, Result<String, String>)), Status, Key(Key), KeyDone(u64, Result<String, String>), KeySessionEnded(u64), ProbeBluetooth, Done(Result<String, String>),
     DiscoverBluetooth, BluetoothDiscovered(Result<Vec<bluetooth::Candidate>, String>), SelectBluetooth(Mac),
     SaveBluetooth, OpenBluetoothSettings,
+    OpenCast, CastOpened(Result<(), String>),
     Pair, PairStarted(Result<Pairing, String>), PairFinished(Result<String, String>), Pin(String), ConfirmPair, CancelPair, Forget,
 }
 
@@ -319,6 +322,13 @@ impl App {
         let available = !self.busy && self.pairing.is_none();
         let paired = self.ip().is_ok_and(remote::has_identity);
         crate::remote_ui::view(available, self.pending_keys == 0, paired, Mac::parse(&self.config.bluetooth_mac).is_ok() || !self.config.wifi_mac.is_empty() || paired, self.ip().is_ok(), self.german, self.pending_keys, self.sleep_timer.map(|timer| timer.countdown(Instant::now())))
+            .push(self.cast_controls())
+    }
+
+    fn cast_controls(&self) -> widget::Column<'static, Message, cosmic::Theme, cosmic::Renderer> {
+        widget::Column::new().spacing(6)
+            .push(self.button(self.tr("Cast screen or window", "Bildschirm oder Fenster übertragen"), Message::OpenCast, !self.cast_opening))
+            .push_maybe(self.cast_error.clone().map(widget::text::caption))
     }
 
     fn timer_view(&self) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
@@ -549,7 +559,7 @@ impl cosmic::Application for App {
         };
         let status = String::new();
         let settings = !local_ip(&config.ip).is_ok_and(remote::has_identity) && config.wifi_mac.is_empty() && Mac::parse(&config.bluetooth_mac).is_err();
-        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, timer_menu: false, sleep_timer: None, timer_generation: 0, timer_start_failed: false, timer_notebook_action: NotebookAction::KeepOn, section: Section::Connection, bluetooth_preview: None, busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, last_power: None, last_key_failure: None, setup_feedback: None, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
+        (Self { core, popup: None, draft: config.clone(), config, settings_error, settings, timer_menu: false, sleep_timer: None, timer_generation: 0, timer_start_failed: false, timer_notebook_action: NotebookAction::KeepOn, section: Section::Connection, bluetooth_preview: None, busy: false, key_session: None, key_generation: 0, pending_keys: 0, status, last_wake: None, last_power: None, last_key_failure: None, setup_feedback: None, cast_opening: false, cast_error: None, candidates: Vec::new(), bluetooth_candidates: Vec::new(), pairing: None, pin: String::new(), german: german_locale() }, Task::none())
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -823,6 +833,38 @@ impl cosmic::Application for App {
                 if self.settings || self.timer_menu || self.popup.is_none() { return Task::none(); }
                 let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
                 return self.queue_key(ip, key);
+            }
+            Message::OpenCast => {
+                if self.cast_opening || self.popup.is_none() {
+                    return Task::none();
+                }
+                self.cast_opening = true;
+                self.cast_error = None;
+                return Task::perform(async {
+                    let result = tokio::process::Command::new("cosmic-ext-cast-applet")
+                        .arg("--open")
+                        .kill_on_drop(true)
+                        .output()
+                        .await;
+                    match result {
+                        Ok(output) if output.status.success() => Ok(()),
+                        Ok(output) => {
+                            let detail = String::from_utf8_lossy(&output.stderr);
+                            if detail.trim().is_empty() {
+                                Err(format!("COSMIC Cast exited with {}.", output.status))
+                            } else {
+                                Err(detail.trim().to_owned())
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+                            Err("Install cosmic-ext-cast-applet to enable casting.".into()),
+                        Err(error) => Err(format!("Cannot open COSMIC Cast: {error}")),
+                    }
+                }, |result| cosmic::Action::App(Message::CastOpened(result)));
+            }
+            Message::CastOpened(result) => {
+                self.cast_opening = false;
+                self.cast_error = result.err();
             }
             Message::OpenBluetoothSettings => {
                 return self.operation(async {

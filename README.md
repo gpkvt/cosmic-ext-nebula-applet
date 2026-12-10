@@ -4,7 +4,7 @@ A native COSMIC panel remote for the **Anker Nebula Capsule 3 Laser** and compat
 
 Control your projector over the local network, optionally use Bluetooth-assisted wake, and pause or mute playback on incoming KDE Connect calls.
 
-No cloud account, ADB, separate daemon, root privileges or third-party system binaries are needed at runtime.
+The projector controls run locally as the desktop user.
 
 > **Compatibility:** hardware support is still being verified. Wake-on-WLAN and Bluetooth-assisted wake depend on firmware and standby mode. Sending a packet or opening a connection does not prove that the projector woke.
 
@@ -25,6 +25,10 @@ No cloud account, ADB, separate daemon, root privileges or third-party system bi
 | Call interruption | Optionally pauses/mutes incoming and outgoing calls; restores after verified call end |
 
 The native COSMIC interface follows the system theme and provides English and German primary labels, with Connect, Calls, Adv. and Diag settings.
+
+## Screen and window casting
+
+Install [COSMIC Cast](https://github.com/gpkvt/cosmic-ext-cast-applet) alongside Nebula Remote to use **Cast screen or window** from the remote view. Select the projector and the screen or window in GNOME Network Displays. Casting uses receiver discovery independently of the remote’s saved projector address and pairing.
 
 ## Installation
 
