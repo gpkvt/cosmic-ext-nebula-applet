@@ -59,7 +59,7 @@ The settings UI is the supported way to change configuration. These are the defa
 | `broadcast` | `255.255.255.255` | Automatic local broadcast selection |
 | `bluetooth_mac` | empty | Explicitly saved paired Bluetooth address |
 | `flipper_port` | empty | Automatic single-Flipper selection |
-| `flipper_restore_app`, `flipper_app_name`, `flipper_app_path` | legacy | Accepted for compatibility; automatic app closure and restoration are disabled |
+| `flipper_restore_app`, `flipper_app_name`, `flipper_app_path` | `false`, empty, empty | Optional exact name and absolute FAP path override for auto-detection; set the flag and both fields only for apps that cannot be uniquely located |
 | `call_enabled` | `false` | Enable call interruption |
 | `call_pause` | `true` | Pause media when interruption is enabled |
 | `call_mute` | `true` | Mute sound when interruption is enabled |
