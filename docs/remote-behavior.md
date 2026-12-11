@@ -74,19 +74,12 @@ and records the result in Diag. If the Flipper returns unfamiliar output,
 Diag shows a short printable excerpt of the IR command reply. An uncertain
 transmission is never retried. [Captured Flipper remote](../data/infrared/Nebular.ir).
 
-The default-off **Close and reopen the Flipper app for IR** setting applies
-to both explicit wake controls. Nebula identifies the current app with
-`loader info` and resolves built-in apps by exact name against `loader list`.
-For an SD-card FAP, set its exact loader name and absolute `/ext/…/*.fap` path
-in Advanced settings. Nebula checks the file before it closes the app. The
-existing Unitemp setting and known path remain compatible.
-
-Nebula confirms the loader is idle before attempting IR. It then requests
-one reopen, including after an unconfirmed transmission, and checks that
-the same app is running. It leaves the app open when it cannot resolve the
-launch target. Another app starting in the meantime prevents reopening.
-Apps that decline the firmware's graceful close request require manual
-closure. Reopening starts a new session. [Flipper CLI reference](https://docs.flipper.net/zero/development/cli).
+Nebula sends the IR command directly and never queries, closes or reopens the
+running Flipper app. The former app-restoration option is disabled because
+loader operations were associated with device reboots. Existing configuration
+fields are ignored for this feature. If the infrared transmitter is busy,
+close the conflicting operation on the Flipper itself and retry manually.
+An uncertain IR transmission is not replayed.
 
 #### Captured Capsule 3 Laser IR codes
 

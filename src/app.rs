@@ -204,7 +204,7 @@ pub enum Message {
     Section(Section), Discover, Discovered(Result<Vec<Ipv4Addr>, String>), Select(Ipv4Addr),
     Power, PowerDone((bool, Result<String, String>)), Status, Key(Key), KeyDone(u64, Result<String, String>), KeySessionEnded(u64), ProbeBluetooth, Done(Result<String, String>),
     DiscoverBluetooth, BluetoothDiscovered(Result<Vec<bluetooth::Candidate>, String>), SelectBluetooth(Mac),
-    SaveBluetooth, OpenBluetoothSettings, FlipperPort(String), FlipperRestoreApp(bool), FlipperAppName(String), FlipperAppPath(String), ScanFlipper, FlipperScanned(Id, Vec<String>), WakeFlipper,
+    SaveBluetooth, OpenBluetoothSettings, FlipperPort(String), ScanFlipper, FlipperScanned(Id, Vec<String>), WakeFlipper,
     InputMenu, CloseInputMenu, OpenCast, CloseCast, DiscoverCast, CastDiscovered(Result<Vec<ReceiverInfo>, String>),
     StartCast(String), CastStarted(Result<(), String>, Option<Vec<ReceiverInfo>>), StopCast, CastTick,
     Pair, PairStarted(Result<Pairing, String>), PairFinished(Result<String, String>), Pin(String), ConfirmPair, CancelPair, Forget,
@@ -596,14 +596,6 @@ impl App {
             .push(widget::text::caption(self.tr("USB serial path (blank = automatic)", "USB-Seriell-Pfad (leer = automatisch)")))
             .push(widget::text_input("/dev/serial/by-id/usb-Flipper_Devices_Inc.…-if00", &self.draft.flipper_port)
                 .width(Length::Fill).on_input(Message::FlipperPort))
-            .push(widget::settings::section()
-                .add(widget::settings::item::builder(self.tr("Close and reopen the Flipper app for IR", "Flipper-App für IR schließen und neu öffnen"))
-                    .toggler_maybe(self.draft.flipper_restore_app, available.then_some(Message::FlipperRestoreApp))))
-            .push(widget::text::caption(self.tr("SD-card app name and .fap path (for apps not listed by the loader)", "Name und .fap-Pfad einer SD-Karten-App (falls nicht im Loader aufgeführt)")))
-            .push(widget::text_input(self.tr("Name shown by the loader", "Name im Loader"), &self.draft.flipper_app_name)
-                .width(Length::Fill).on_input(Message::FlipperAppName))
-            .push(widget::text_input("/ext/apps/category/app.fap", &self.draft.flipper_app_path)
-                .width(Length::Fill).on_input(Message::FlipperAppPath))
             .push(widget::text::caption(self.tr(
                 "Aim the Flipper at your Capsule 3 Laser. Nebula checks power or uses the ping fallback before sending infrared over USB.",
                 "Flipper auf den Capsule 3 Laser richten. Nebula prüft den Stromstatus oder verwendet den Ping-Ersatz vor dem Infrarotbefehl über USB.")))
@@ -921,18 +913,6 @@ impl cosmic::Application for App {
             Message::WifiMac(mac) => { self.draft.wifi_mac = mac; self.persist_settings(false); }
             Message::Broadcast(destination) => { self.draft.broadcast = destination; self.persist_settings(false); }
             Message::FlipperPort(port) => { self.draft.flipper_port = port; self.persist_settings(false); }
-            Message::FlipperRestoreApp(enabled) => {
-                self.draft.flipper_restore_app = enabled;
-                self.persist_settings(false);
-            }
-            Message::FlipperAppName(name) => {
-                self.draft.flipper_app_name = name;
-                self.persist_settings(false);
-            }
-            Message::FlipperAppPath(path) => {
-                self.draft.flipper_app_path = path;
-                self.persist_settings(false);
-            }
             Message::WakeFlipper if self.popup.is_some() && self.settings && self.section == Section::Advanced => {
                 let Some(port) = self.selected_flipper().map(str::to_owned) else { return Task::none(); };
                 let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
