@@ -191,10 +191,12 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut volume = None;
+    let mut power = None;
     let configure = wait_for_handshake_message(
         reader,
         writer,
         &mut volume,
+        &mut power,
         |message| message.configure.take(),
         "configuration",
     )
@@ -231,6 +233,7 @@ where
         reader,
         writer,
         &mut volume,
+        &mut power,
         |message| message.set_active.take(),
         "set-active request",
     )
@@ -247,18 +250,23 @@ where
     )
     .await?;
 
-    let start = wait_for_handshake_message(
-        reader,
-        writer,
-        &mut volume,
-        |message| message.start.take(),
-        "remote-start notification",
-    )
-    .await?;
+    // A server can report power before set-active completes. Use the latest
+    // observed report instead of requiring a duplicate notification.
+    let powered_on = match power {
+        Some(powered_on) => powered_on,
+        None => wait_for_handshake_message(
+            reader,
+            writer,
+            &mut volume,
+            &mut power,
+            |message| message.start.as_ref().map(|start| start.powered_on),
+            "initial power report (RemoteStart)",
+        ).await?,
+    };
     Ok(HandshakeResult {
         device_info,
         features,
-        powered_on: start.powered_on,
+        powered_on,
         volume,
     })
 }
@@ -267,6 +275,7 @@ async fn wait_for_handshake_message<R, W, T>(
     reader: &mut FramedReader<R>,
     writer: &mut FramedWriter<W>,
     volume: &mut Option<AndroidTvVolume>,
+    power: &mut Option<bool>,
     mut select: impl FnMut(&mut RemoteMessage) -> Option<T>,
     expected: &'static str,
 ) -> Result<T, AndroidTvError>
@@ -286,6 +295,9 @@ where
         }
         if let Some(remote_volume) = message.volume.take() {
             *volume = Some(validated_volume(remote_volume)?);
+        }
+        if let Some(start) = &message.start {
+            *power = Some(start.powered_on);
         }
         if let Some(value) = select(&mut message) {
             return Ok(value);
@@ -522,6 +534,38 @@ mod tests {
 
     async fn receive<R: AsyncRead + Unpin>(reader: &mut FramedReader<R>) -> RemoteMessage {
         RemoteMessage::decode(reader.read_frame().await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn handshake_retains_early_standby_report() {
+        let (client, server) = tokio::io::duplex(4096);
+        let (client_reader, client_writer) = tokio::io::split(client);
+        let (server_reader, server_writer) = tokio::io::split(server);
+        let server = tokio::spawn(async move {
+            let mut reader = FramedReader::new(server_reader);
+            let mut writer = FramedWriter::new(server_writer);
+            send(&mut writer, server_configure(IMPLEMENTED_FEATURES)).await;
+            assert!(receive(&mut reader).await.configure.is_some());
+            for powered_on in [true, false] {
+                send(&mut writer, RemoteMessage {
+                    start: Some(RemoteStart { powered_on }),
+                    ..RemoteMessage::default()
+                }).await;
+            }
+            send(&mut writer, RemoteMessage {
+                set_active: Some(RemoteSetActive { features: IMPLEMENTED_FEATURES.bits() as i32 }),
+                ..RemoteMessage::default()
+            }).await;
+            assert!(receive(&mut reader).await.set_active.is_some());
+        });
+
+        let result = perform_handshake(
+            &mut FramedReader::new(client_reader),
+            &mut FramedWriter::new(client_writer),
+            &Default::default(),
+        ).await.unwrap();
+        assert!(!result.powered_on);
+        server.await.unwrap();
     }
 
     #[tokio::test]

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prefer an attached Flipper for confirmed standby wake from the Power button. Preserve early Remote Service power reports during setup and identify missing standby evidence in Diag.
+
 - Detect a single connected Flipper Zero and offer an explicit USB IR wake action for the Capsule 3 Laser. Send the captured signal directly after authenticated standby, then check reported power.
 
 - Require a fresh PIN-bound power-on report before arming or replacing a sleep timer.

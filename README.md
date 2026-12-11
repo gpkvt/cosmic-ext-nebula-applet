@@ -147,9 +147,11 @@ The remote contains no diagnostic text area. **Settings → Diag** shows the las
 
 Open **Settings → Adv. → Flipper Zero**. Nebula detects a single connected
 Flipper Zero automatically. If multiple are connected, enter the desired path
-under `/dev/serial/by-id/`. Aim the Flipper at the Capsule 3 Laser and choose
-**Wake via Flipper**. The applet checks for authenticated standby before sending
-the captured Capsule 3 Laser NEC Power signal over the USB console. The
+under `/dev/serial/by-id/`. Aim the Flipper at the Capsule 3 Laser. The remote
+**Power** button prefers Flipper infrared once the paired projector reports
+standby. **Wake via Flipper** in Advanced settings requests the same IR path
+directly. The applet requires authenticated standby before sending the
+captured Capsule 3 Laser NEC Power signal over the USB console. The
 Flipper’s Infrared screen can stay closed. The projector’s network remote must
 respond in standby. The desktop user needs existing access to the USB serial
 device. Close any other application using the Flipper serial console first.
