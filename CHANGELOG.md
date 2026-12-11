@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Use the unanswered-ping fallback for the Advanced Wake via Flipper button as well as the main Power button.
+- Share the Flipper wake decision between the Advanced Wake via Flipper button and the main Power button, and ping before waiting for a network handshake when power is unknown.
 
 - Let a manual Power press try one Flipper IR command after a missed ping to the saved projector when authenticated power verification is unavailable. Label the standby assumption in Diag.
 
