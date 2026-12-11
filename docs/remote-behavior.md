@@ -70,7 +70,9 @@ non-toggle wake paths available. A missed ping can occur while the projector
 is awake, and the captured NEC Power signal can then turn it off.
 
 After either IR action, Nebula checks for an authenticated power-on report
-and records the result in Diag. An uncertain transmission is never retried. [Captured Flipper remote](../data/infrared/Nebular.ir).
+and records the result in Diag. If the Flipper returns unfamiliar output,
+Diag shows a short printable excerpt of the IR command reply. An uncertain
+transmission is never retried. [Captured Flipper remote](../data/infrared/Nebular.ir).
 
 #### Captured Capsule 3 Laser IR codes
 
