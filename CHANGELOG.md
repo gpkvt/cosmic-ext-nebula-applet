@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Guard Flipper IR wake against active or unknown app-loader state. Use only a read-only loader status check, never close or reopen apps, and report which serial preflight failed. Add regression tests for blocked and ambiguous states.
+
 - Fix Flipper IR wake reboots associated with app lifecycle commands by removing automatic loader inspection, closure and reopening. Send IR directly, leave running apps alone and report busy or uncertain transmission without replay. Legacy app-restoration settings no longer activate loader operations.
 
 - Shorten the README and reorganize user documentation into focused installation, setup, remote, call, troubleshooting and privacy guides. Expand configuration defaults, diagnostic workflows and integration limitations; retain the technical references.
