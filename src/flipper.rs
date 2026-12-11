@@ -69,8 +69,8 @@ pub fn select_port<'a>(ports: &'a [String], configured: &str) -> Option<&'a str>
 
 #[derive(Clone, Debug)]
 pub struct AppRestore {
-    pub(crate) name: String,
-    pub(crate) path: String,
+    pub name: String,
+    pub path: String,
 }
 
 pub(crate) fn valid_loader_value(value: &str) -> bool {
@@ -130,141 +130,18 @@ pub(crate) fn transmit_power(
 
 fn send_power(
     mut exchange: impl FnMut(&str) -> Result<String, String>,
-    app_restore: Option<&AppRestore>,
+    _app_restore: Option<&AppRestore>,
     confirmed_standby: impl FnOnce() -> bool,
 ) -> Result<String, String> {
     let info = exchange("info device")?;
     if !info.to_ascii_lowercase().contains("firmware") {
         return Err("The USB device did not return Flipper firmware information.".into());
     }
-    let paused = match app_restore {
-        Some(settings) => close_running_app(&mut exchange, settings)?,
-        None => None,
-    };
-    // Even if authorization changes or the IR response is uncertain, restore
-    // an app this transaction confirmed it closed. Never replay the IR write.
-    let ir = send_ir(&mut exchange, confirmed_standby);
-    let restored = match paused {
-        Some(app) => reopen_app(&mut exchange, &app),
-        None => Ok(""),
-    };
-    const IR_ACCEPTED: &str = "Flipper accepted the Capsule 3 Laser IR command.";
-    match (ir, restored) {
-        (Ok(()), Ok(note)) => Ok(format!("{IR_ACCEPTED}{note}")),
-        (Err(ir), Ok(note)) => Err(format!("{ir}{note}")),
-        (Ok(()), Err(restore)) => Err(format!("{IR_ACCEPTED} {restore}")),
-        (Err(ir), Err(restore)) => Err(format!("{ir} {restore}")),
-    }
-}
-
-const LOADER_INFO: &str = "loader info";
-const NO_APP: &str = "No application is running";
-struct RunningApp {
-    name: String,
-    launch_target: String,
-}
-
-fn running_app(response: &str) -> Result<Option<&str>, String> {
-    let output = response.trim();
-    if output == NO_APP {
-        return Ok(None);
-    }
-    output.strip_prefix("Application \"")
-        .and_then(|line| line.strip_suffix("\" is running"))
-        .filter(|name| valid_loader_value(name))
-        .map(Some)
-        .ok_or_else(|| "Flipper did not report a recognized loader state.".into())
-}
-
-fn resolve_launch_target(
-    exchange: &mut impl FnMut(&str) -> Result<String, String>,
-    name: &str,
-    settings: &AppRestore,
-) -> Result<String, String> {
-    let known_path = if name == settings.name && valid_app_path(&settings.path) {
-        Some(settings.path.as_str())
-    } else if name == "Temp sensors reader" && settings.name.is_empty() && settings.path.is_empty() {
-        // Preserve the verified installation used by the earlier opt-in.
-        Some("/ext/apps/GPIO/unitemp.fap")
-    } else {
-        None
-    };
-    if let Some(path) = known_path {
-        let response = exchange(&format!("storage stat \"{path}\""))?;
-        if response.trim().strip_prefix("File, size: ")
-            .and_then(|size| size.strip_suffix('b'))
-            .and_then(|size| size.parse::<u64>().ok())
-            .is_some_and(|size| size > 0) {
-            return Ok(path.into());
-        }
-        return Err(format!("Cannot verify the Flipper app file for {name}. The app was left open."));
-    }
-    let built_in_apps = exchange("loader list")?;
-    if built_in_apps.lines().any(|line| line.strip_prefix('\t').is_some_and(|entry| entry == name)) {
-        return Ok(name.into());
-    }
-    Err(format!("Set the SD-card app name and .fap path for {name} in Advanced settings. The app was left open."))
-}
-
-fn close_running_app(
-    exchange: &mut impl FnMut(&str) -> Result<String, String>,
-    settings: &AppRestore,
-) -> Result<Option<RunningApp>, String> {
-    let reply = exchange(LOADER_INFO)?;
-    let Some(name) = running_app(&reply)? else { return Ok(None); };
-    let launch_target = resolve_launch_target(exchange, name, settings)?;
-    if running_app(&exchange(LOADER_INFO)?)? != Some(name) {
-        return Err("The running Flipper app changed. Nebula skipped the close request.".into());
-    }
-    let closed = exchange("loader close").map_err(|error| format!("Flipper app close unconfirmed: {error}. No IR command sent."))?;
-    if closed.trim() != format!("Application \"{name}\" was closed") {
-        return Err(format!("The Flipper did not accept the close request for {name}. Close it on the device before retrying."));
-    }
-    if !wait_for_loader_state(exchange, None, Some(name))? {
-        return Err("Flipper did not confirm that the app exited. No IR command sent.".into());
-    }
-    Ok(Some(RunningApp { name: name.into(), launch_target }))
-}
-
-fn reopen_app(
-    exchange: &mut impl FnMut(&str) -> Result<String, String>,
-    app: &RunningApp,
-) -> Result<&'static str, String> {
-    let name = app.name.as_str();
-    let failure = format!("{name} was closed, but reopening it could not be confirmed.");
-    match running_app(&exchange(LOADER_INFO).map_err(|error| format!("{failure} {error}"))?) {
-        Ok(Some(current)) if current == name => return Ok(" The previous Flipper app is running."),
-        Ok(None) => {}
-        _ => return Err(format!("{name} was closed. Another Flipper app is active or the loader state is unknown.")),
-    }
-    let launched = exchange(&format!("loader open \"{}\"", app.launch_target));
-    if wait_for_loader_state(exchange, Some(name), None).unwrap_or(false) {
-        Ok(" The previous Flipper app reopened.")
-    } else {
-        Err(match launched {
-            Ok(_) => failure,
-            Err(error) => format!("{failure} {error}"),
-        })
-    }
-}
-
-fn wait_for_loader_state(
-    exchange: &mut impl FnMut(&str) -> Result<String, String>,
-    expected: Option<&str>,
-    pending: Option<&str>,
-) -> Result<bool, String> {
-    for attempt in 0..3 {
-        if attempt != 0 {
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        let status = exchange(LOADER_INFO)?;
-        match running_app(&status)? {
-            status if status == expected => return Ok(true),
-            status if status == pending => {}
-            _ => return Ok(false),
-        }
-    }
-    Ok(false)
+    // Do not query or manipulate the loader. On the official firmware the
+    // loader-close/reopen sequence can reboot the device with another app active.
+    // The old opt-in is intentionally ignored, including in existing configs.
+    send_ir(&mut exchange, confirmed_standby)?;
+    Ok("Flipper accepted the Capsule 3 Laser IR command.".into())
 }
 
 fn send_ir(
@@ -421,76 +298,30 @@ mod tests {
     }
 
     #[test]
-    fn reopens_built_in_and_sd_card_apps_even_when_ir_is_uncertain() {
-        let custom = AppRestore { name: "Sensor tool".into(), path: "/ext/apps/GPIO/Sensor tool.fap".into() };
-        let default = AppRestore { name: String::new(), path: String::new() };
-        for (settings, name, lookup, lookup_reply, launch_target, ir_result) in [
-            (&default, "Infrared", "loader list", "Apps:\r\n\tInfrared", "Infrared", Ok("")),
-            (&custom, "Sensor tool", "storage stat \"/ext/apps/GPIO/Sensor tool.fap\"", "File, size: 31b", "/ext/apps/GPIO/Sensor tool.fap", Err("Disconnected")),
-            (&default, "Temp sensors reader", "storage stat \"/ext/apps/GPIO/unitemp.fap\"", "File, size: 31b", "/ext/apps/GPIO/unitemp.fap", Ok("")),
-        ] {
-            let running = format!("Application \"{name}\" is running");
-            let closed = format!("Application \"{name}\" was closed");
-            let open = format!("loader open \"{launch_target}\"");
-            let mut replies = [
-                ("info device", Ok("firmware")),
-                (LOADER_INFO, Ok(running.as_str())),
-                (lookup, Ok(lookup_reply)),
-                (LOADER_INFO, Ok(running.as_str())),
-                ("loader close", Ok(closed.as_str())),
-                (LOADER_INFO, Ok(NO_APP)),
-                (CAPSULE_3_LASER_POWER, ir_result),
-                (LOADER_INFO, Ok(NO_APP)),
-                (open.as_str(), Ok("")),
-                (LOADER_INFO, Ok(running.as_str())),
-            ].into_iter();
+    fn legacy_app_restore_never_queries_closes_or_reopens_apps() {
+        let settings = AppRestore {
+            name: "Sensor tool".into(),
+            path: "/ext/apps/GPIO/Sensor tool.fap".into(),
+        };
+        for ir_reply in [Ok(""), Ok("INFRARED is busy. Exiting."), Err("Disconnected")] {
+            let mut commands = Vec::new();
             let result = send_power(|command| {
-                let (expected, reply) = replies.next().unwrap();
-                assert_eq!(command, expected);
-                reply.map(str::to_owned).map_err(str::to_owned)
-            }, Some(settings), || true);
-            assert!(replies.next().is_none());
-            assert_eq!(result.is_ok(), ir_result.is_ok());
-            assert!(result.unwrap_or_else(|error| error).contains("previous Flipper app reopened"));
+                commands.push(command.to_owned());
+                match command {
+                    "info device" => Ok("firmware".into()),
+                    CAPSULE_3_LASER_POWER => ir_reply.map(str::to_owned).map_err(str::to_owned),
+                    _ => panic!("unexpected loader or storage command: {command}"),
+                }
+            }, Some(&settings), || true);
+            assert_eq!(commands, ["info device", CAPSULE_3_LASER_POWER]);
+            assert_eq!(result.is_ok(), ir_reply == Ok(""));
         }
-    }
-
-    #[test]
-    fn close_requires_a_launch_target_and_the_same_running_app() {
-        let custom = AppRestore { name: "Example".into(), path: "/ext/apps/Example.fap".into() };
-        for replies in [
-            vec![("loader info", "Application \"Unknown\" is running"), ("loader list", "Apps:\r\n\tInfrared")],
-            vec![("loader info", "Application \"Example\" is running"), ("storage stat \"/ext/apps/Example.fap\"", "Directory")],
-            vec![("loader info", "Application \"Example\" is running"), ("storage stat \"/ext/apps/Example.fap\"", "File, size: 10b"), ("loader info", NO_APP)],
-            vec![("loader info", "Application \"Example\" is running"), ("storage stat \"/ext/apps/Example.fap\"", "File, size: 10b"), ("loader info", "Application \"Example\" is running"), ("loader close", "Application \"Example\" has to be closed manually")],
-        ] {
-            let mut replies = replies.into_iter();
-            assert!(close_running_app(&mut |command| {
-                let (expected, reply) = replies.next().unwrap();
-                assert_eq!(command, expected);
-                Ok(reply.into())
-            }, &custom).is_err());
-            assert!(replies.next().is_none());
-        }
-    }
-
-    #[test]
-    fn loader_arguments_reject_console_injection_and_unverified_paths() {
-        assert!(valid_app_path("/ext/apps/GPIO/Sensor tool.fap"));
-        assert!(!valid_app_path("/ext/apps/../Other.fap"));
-        assert!(!valid_app_path("/int/Other.fap"));
-        assert!(!valid_app_path("/ext/apps/A\".fap"));
-        assert!(running_app("Application \"Infrared\rloader close\" is running").is_err());
-    }
-
-    #[test]
-    fn does_not_reopen_over_another_app() {
-        let app = RunningApp { name: "Infrared".into(), launch_target: "Infrared".into() };
-        let result = reopen_app(&mut |command| {
-            assert_eq!(command, LOADER_INFO);
-            Ok("Application \"Another app\" is running".into())
-        }, &app);
-        assert!(result.unwrap_err().contains("Another Flipper app is active"));
+        let mut commands = Vec::new();
+        assert!(send_power(|command| {
+            commands.push(command.to_owned());
+            Ok("firmware".into())
+        }, Some(&settings), || false).is_err());
+        assert_eq!(commands, ["info device"]);
     }
 
     #[test]

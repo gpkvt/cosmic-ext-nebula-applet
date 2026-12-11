@@ -59,9 +59,7 @@ The settings UI is the supported way to change configuration. These are the defa
 | `broadcast` | `255.255.255.255` | Automatic local broadcast selection |
 | `bluetooth_mac` | empty | Explicitly saved paired Bluetooth address |
 | `flipper_port` | empty | Automatic single-Flipper selection |
-| `flipper_restore_app` | `false` | Opt-in close and reopen of the active Flipper app |
-| `flipper_app_name` | empty | Exact SD-card app loader name, if needed |
-| `flipper_app_path` | empty | Absolute `/ext/…/*.fap` path, if needed |
+| `flipper_restore_app`, `flipper_app_name`, `flipper_app_path` | legacy | Accepted for compatibility; automatic app closure and restoration are disabled |
 | `call_enabled` | `false` | Enable call interruption |
 | `call_pause` | `true` | Pause media when interruption is enabled |
 | `call_mute` | `true` | Mute sound when interruption is enabled |

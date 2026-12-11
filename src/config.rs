@@ -107,10 +107,8 @@ impl Config {
     }
 
     pub fn flipper_app_restore(&self) -> Option<crate::flipper::AppRestore> {
-        self.flipper_restore_app.then(|| crate::flipper::AppRestore {
-            name: self.flipper_app_name.clone(),
-            path: self.flipper_app_path.clone(),
-        })
+        // Legacy settings remain readable, but never enable loader operations.
+        None
     }
 
     pub fn path() -> Result<PathBuf, String> {
