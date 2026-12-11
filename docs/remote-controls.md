@@ -57,12 +57,17 @@ the Flipper returns unfamiliar output, Diag includes a short console excerpt.
 The desktop user needs access to the Flipper serial device. Close any other
 application using the Flipper serial console first.
 
-The official firmware's IR CLI command is not marked safe for parallel
-execution with other apps. Nebula reads the loader state and sends IR only
-when it explicitly reports no running application. If an app is open or
-the check fails, no IR is sent; Diag reports the reason. Return to the
-Flipper home screen and retry manually. Nebula never closes or reopens
-apps, and legacy app-restoration settings are ignored.
+Nebula automatically detects the running Flipper app, resolves its restart
+target, and exits it through normal Back-button navigation (not `loader close`).
+It waits for two idle loader reports, sends IR once, reopens the original app
+and verifies its name. Built-in apps use their listed names; SD-card apps use
+a unique installed FAP matching the running thread's AppID. No configuration
+is required for uniquely identified apps. Unknown or ambiguous targets, apps
+that do not exit with Back, and transport failures are reported in Diag.
+Nebula never forces an exit or confirms a dialog. Do not interact with the
+Flipper during the sequence. Reopening starts the app afresh; its original
+screen, unsaved data and launch arguments are not restored. See [configuration
+options](setup.md#configuration) for an optional exact path override.
 
 To use the remote directly on a Flipper, upload the `.ir` file to
 **qFlipper → File Manager → SD Card → infrared**. On the Flipper, open
