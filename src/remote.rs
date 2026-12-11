@@ -577,11 +577,17 @@ async fn toggle_power_with_session(config: crate::config::Config, session: &mut 
             Err(error) if previous_power == Some(true) => {
                 return (false, Err(format!("Standby selected, but fresh power verification failed; no wake or POWER sent: {error}")));
             }
-            Err(error) => initial = format!("Initial network power check unavailable: {error}"),
+            Err(error) => {
+                initial = format!("Initial network power check unavailable: {error}");
+                if let Some(port) = attached_flipper(&config.flipper_port).await {
+                    match ping_for_manual_wake(ip).await {
+                        Ok(true) => return (true, wake_flipper_after_ping(ip, port).await),
+                        Ok(false) => initial.push_str(" Projector answered ping; no Flipper IR sent."),
+                        Err(error) => initial.push_str(&format!(" Ping check unavailable; no Flipper IR sent: {error}")),
+                    }
+                }
+            }
         }
-    }
-    if attached_flipper(&config.flipper_port).await.is_some() {
-        initial.push_str(" Flipper IR requires confirmed standby; no IR sent.");
     }
     let result: KeyResult = async {
         if !config.bluetooth_mac.is_empty() {
@@ -864,9 +870,41 @@ async fn wake_flipper_on(ip: Ipv4Addr, remote: AndroidTvRemote, port: String) ->
         (remote, result)
     }).await.map_err(|error| format!("Flipper wake worker stopped: {error}"))?;
     close(remote).await;
+    verify_flipper_wake(ip, "", result).await
+}
+
+async fn ping_for_manual_wake(ip: Ipv4Addr) -> Result<bool, String> {
+    let mut ping = tokio::process::Command::new("ping");
+    ping.args(["-n", "-c", "1", "-W", "1", &ip.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let status = timeout(Duration::from_secs(2), ping.status()).await
+        .map_err(|_| "Ping process timed out.")?
+        .map_err(|error| error.to_string())?;
+    ping_no_reply(status.code())
+}
+
+fn ping_no_reply(code: Option<i32>) -> Result<bool, String> {
+    match code {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err("Ping did not complete successfully.".into()),
+    }
+}
+
+async fn wake_flipper_after_ping(ip: Ipv4Addr, port: String) -> KeyResult {
+    const BASIS: &str = "Standby assumed from no ping reply. ";
+    let result = tokio::task::spawn_blocking(move || crate::flipper::transmit_power(&port, || true))
+        .await.map_err(|error| format!("{BASIS}Flipper wake worker stopped: {error}"))?;
+    verify_flipper_wake(ip, BASIS, result).await
+}
+
+async fn verify_flipper_wake(ip: Ipv4Addr, basis: &str, result: Result<(), String>) -> KeyResult {
     let report = match result {
-        Ok(()) => "Flipper accepted the Capsule 3 Laser IR command.".to_owned(),
-        Err(error) => error,
+        Ok(()) => format!("{basis}Flipper accepted the Capsule 3 Laser IR command."),
+        Err(error) => format!("{basis}{error}"),
     };
     match recheck_wake(ip).await {
         Ok(fresh) => {
@@ -1013,6 +1051,14 @@ mod tests {
         let _power = session.enqueue_power(crate::config::Config::default()).unwrap();
         assert!(matches!(queue.try_recv().unwrap(), QueuedCommand::Key(QueuedKey { key: Key::Back, .. })));
         assert!(matches!(queue.try_recv().unwrap(), QueuedCommand::Power { .. }));
+    }
+
+    #[test]
+    fn only_a_completed_ping_with_no_reply_authorizes_the_manual_flipper_fallback() {
+        assert!(!ping_no_reply(Some(0)).unwrap());
+        assert!(ping_no_reply(Some(1)).unwrap());
+        assert!(ping_no_reply(Some(2)).is_err());
+        assert!(ping_no_reply(None).is_err());
     }
 
     #[test]

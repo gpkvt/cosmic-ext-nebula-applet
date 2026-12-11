@@ -151,10 +151,12 @@ under `/dev/serial/by-id/`. Aim the Flipper at the Capsule 3 Laser. The remote
 **Power** button prefers Flipper infrared once the paired projector reports
 standby. **Wake via Flipper** in Advanced settings requests the same IR path
 directly. The applet requires authenticated standby before sending the
-captured Capsule 3 Laser NEC Power signal over the USB console. The
-Flipper’s Infrared screen can stay closed. The projector’s network remote must
-respond in standby. The desktop user needs existing access to the USB serial
-device. Close any other application using the Flipper serial console first.
+captured Capsule 3 Laser NEC Power signal over the USB console. If the
+registered network remote cannot report power, the main **Power** button
+can also attempt IR once when the saved address does not answer a ping.
+Diag labels this as assumed standby and still checks for a power-on report.
+The desktop user needs access to the Flipper serial device. Close any other
+application using the Flipper serial console first.
 
 To use the remote directly on a Flipper, upload the `.ir` file to
 **qFlipper → File Manager → SD Card → infrared**. On the Flipper, open
