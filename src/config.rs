@@ -107,8 +107,13 @@ impl Config {
     }
 
     pub fn flipper_app_restore(&self) -> Option<crate::flipper::AppRestore> {
-        // Legacy settings remain readable, but never enable loader operations.
-        None
+        // Automatic detection does not need an opt-in. An explicitly saved
+        // name/path pair can disambiguate apps outside the standard directory.
+        (self.flipper_restore_app && crate::flipper::valid_loader_value(&self.flipper_app_name)
+            && crate::flipper::valid_app_path(&self.flipper_app_path)).then(|| crate::flipper::AppRestore {
+            name: self.flipper_app_name.clone(),
+            path: self.flipper_app_path.clone(),
+        })
     }
 
     pub fn path() -> Result<PathBuf, String> {
