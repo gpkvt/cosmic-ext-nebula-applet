@@ -15,6 +15,7 @@ Start with the symptom and record the actual device state separately from networ
 | Wake-on-WLAN fails | Use standby rather than full shutdown; refresh Status while awake; check Wi-Fi MAC, firmware and broadcast routing |
 | Bluetooth wake fails | Verify the saved paired device in COSMIC and inspect the last wake attempt in Diag |
 | Call interruption fails | Check Diag for the latest call outcome; try the manual test in Calls |
+| Flipper reboots or displays `furi_check failed` | Copy the last wake result from **Settings → Diag**, including the `Flipper serial command [...]` error; the command is reported even if the desktop journal is empty. Do not retry repeatedly. |
 | Updated applet still looks unchanged | Run `make restart` as your desktop user |
 
 A flushed remote frame does not guarantee that Android executed the command. An open TCP port, a Bluetooth connection or a transmitted magic packet does not confirm wake.
