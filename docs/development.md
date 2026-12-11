@@ -1,10 +1,12 @@
 # Applet architecture and development
 
+[Documentation index](README.md) · [Project README](../README.md)
+
 Nebula Remote is a local COSMIC panel applet for Android TV Remote v2 projectors. It combines a libcosmic interface with a Rust transport library. The Google Cast sender is a separate Rust package linked into the applet. Protocol behavior and recovery rules are detailed in the [remote reference](remote-behavior.md) and [Cast reference](casting.md).
 
 ## Rust workspace
 
-The workspace uses Rust edition 2024 and requires Rust 1.93 or later. Cargo resolves the applet, the vendored Android TV Remote crate and their dependencies using the committed lockfile. The manifest pins the libcosmic and COSMIC Cast Git revisions. The distribution supplies the native build libraries and the optional Cast runtime. [Installation dependencies](../README.md#installation)
+The workspace uses Rust edition 2024 and requires Rust 1.93 or later. Cargo resolves the applet, the vendored Android TV Remote crate and their dependencies using the committed lockfile. The manifest pins the libcosmic and COSMIC Cast Git revisions. The distribution supplies the native build libraries and the optional Cast runtime. [Installation dependencies](installation.md#prerequisites)
 
 | Component | Responsibility |
 | --- | --- |
@@ -53,7 +55,7 @@ System76's COSMIC design system provides theme colors, type, component states an
 | Android TV Remote v2 | TLS on TCP **6467** for PIN registration and **6466** for control. Control messages use length-prefixed Protocol Buffers. New registrations pin the exact projector certificate. Power and volume reports are distinct from key transmission. |
 | Wake-on-WLAN | UDP magic packets on ports **9** and **7** via eligible local broadcasts. Automatic MAC learning requires a pinned remote connection and matching local link context. |
 | Bluetooth | BlueZ `Device1` on the system bus. COSMIC Settings manages pairing. Nebula reads existing pairings and uses the explicitly saved device for eligible wake or diagnostics. BlueZ connection success leaves projector power unconfirmed. |
-| Flipper Zero | Local USB serial CLI sends the captured Capsule 3 Laser NEC signal through a separate action. A fresh PIN-bound standby report is required because the signal toggles power. |
+| Flipper Zero | Local USB serial CLI sends the captured Capsule 3 Laser NEC signal through a separate action. A fresh PIN-bound standby report permits IR; when power is unknown, the explicit wake paths can attempt IR after a missed ping under a standby assumption. The signal toggles power; this fallback can turn an awake device off. |
 | Calls and host power | COSMIC Connect notifications or authenticated KDE Connect journal events drive opt-in call actions. An explicitly armed timer may request normal systemd-logind suspend or shutdown only after the original projector reports standby. |
 | Google Cast | mDNS receiver discovery, Cast v2 control over TLS, portal/PipeWire capture, and HLS on local HTTP TCP **17890**. Cast receiver discovery and identity are independent of projector pairing. |
 
@@ -67,3 +69,10 @@ make check
 ```
 
 `make check` runs the restart-helper tests and locked Rust checks and tests for the workspace and all targets. Unit tests use in-memory transports, loopback UDP, a private D-Bus instance or mocked commands. CI does not contact a projector, send IR or request real host power changes. Keep real-device verification explicit and record the hardware, firmware and observed state. For changes to the Cast pipeline, also run the generated-video HLS fixture from the matching Cast checkout. [Contribution workflow](../CONTRIBUTING.md) · [Cast verification](casting.md#verification)
+
+## Protocol and upstream references
+
+- [Android TV Remote v2 protocol reference](https://github.com/tronikos/androidtvremote2)
+- [chromiacast](https://github.com/pronkproject/chromiacast) and [vendored protocol notes](../vendor/android-tv-remote/README.md)
+- [BlueZ Device API](https://bluez.readthedocs.io/en/latest/device-api/)
+- [Installation and update guide](installation.md) and [security model](privacy.md)

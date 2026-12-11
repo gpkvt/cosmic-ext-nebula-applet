@@ -10,7 +10,7 @@ Include the affected version or commit, a description of the issue, reproducible
 
 ## Supported code
 
-Report vulnerabilities against the current default branch. The applet communicates locally; see the [README security notes](README.md#security-and-privacy) for the trust model and registration limitations.
+Report vulnerabilities against the current default branch. The applet communicates locally; see the [security and privacy guide](docs/privacy.md) for the trust model and registration limitations.
 
 Keep testing within systems you own or are authorized to test. No real-device or destructive security testing in CI.
 
