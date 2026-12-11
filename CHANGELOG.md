@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Shorten the README and reorganize user documentation into focused installation, setup, remote, call, troubleshooting and privacy guides. Expand configuration defaults, diagnostic workflows and integration limitations; retain the technical references.
+
 - Generalize Flipper app restoration to built-in apps and configured SD-card FAPs, with the existing Unitemp setting carried forward.
 
 - Add an opt-in setting to close the verified Unitemp app before a Flipper IR wake and reopen it afterwards, with loader verification and Diag feedback.

@@ -4,7 +4,7 @@ Contributions to COSMIC Nebula Applet are welcome. Bug reports, documentation fi
 
 ## Before opening an issue
 
-- Read the [README](README.md) and [technical documentation](docs/remote-behavior.md).
+- Read the [README](README.md), [documentation index](docs/README.md) and [technical documentation](docs/remote-behavior.md).
 - Search [existing issues](https://github.com/gpkvt/cosmic-ext-nebula-applet/issues) and [pull requests](https://github.com/gpkvt/cosmic-ext-nebula-applet/pulls).
 - Use the appropriate [issue form](https://github.com/gpkvt/cosmic-ext-nebula-applet/issues/new/choose).
 - Include your applet version or commit, operating system, COSMIC version, projector model/firmware and clear reproduction steps. Use Settings → Diag for relevant diagnostics.
@@ -16,7 +16,7 @@ Report security vulnerabilities using [SECURITY.md](SECURITY.md), not a public i
 
 See the [architecture and COSMIC UI guidelines](docs/development.md) and the [Cast integration reference](docs/casting.md).
 
-Use Rust 1.93 or newer and the distribution build dependencies described in the [installation instructions](README.md#installation). The private D-Bus tests also require the distribution's `dbus-daemon`. Use a compatible build environment if your distribution toolchain is too old.
+Use Rust 1.93 or newer and the distribution build dependencies described in the [installation instructions](docs/installation.md#prerequisites). The private D-Bus tests also require the distribution's `dbus-daemon`. Use a compatible build environment if your distribution toolchain is too old.
 
 Fork the repository, clone your fork and create a focused branch from the current `main`.
 

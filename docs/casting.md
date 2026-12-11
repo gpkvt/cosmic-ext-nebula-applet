@@ -1,5 +1,7 @@
 # Screen and window casting
 
+[Documentation index](README.md) · [Project README](../README.md)
+
 Nebula sends a desktop screen or application window to a Google Cast receiver on the local network. **Input → Cast** opens the receiver picker. The desktop portal then asks which screen or window to share.
 
 ## Using Cast
@@ -8,7 +10,7 @@ Nebula sends a desktop screen or application window to a Google Cast receiver on
 2. Select one screen or window in the COSMIC desktop picker. A monitor shares its visible desktop. A window shares only the source granted by the portal.
 3. Reopen **Input → Cast** and choose **Stop casting** to end the session. Closing the Nebula popup leaves the stream running. After it stops, select a receiver again. If its cached discovery record expired, Nebula refreshes discovery and proceeds only when the same receiver ID and address are found.
 
-Install the distribution's GStreamer tools, PipeWire source, H.264 and AAC encoders and HLS plugins. The desktop needs a working ScreenCast portal and PipeWire session. The receiver needs a network route back to TCP **17890** on the sender. [Cast runtime packages](https://github.com/gpkvt/cosmic-ext-cast-applet/tree/feature/in-process-cast-library#installation) · [ScreenCast portal API](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)
+Nebula embeds the Cast library; installing or launching the standalone COSMIC Cast applet is not required. Receiver discovery is separate from network remote registration. Install the distribution's GStreamer tools, PipeWire source, H.264 and AAC encoders and HLS plugins. The desktop needs a working ScreenCast portal and PipeWire session. The receiver needs a network route back to TCP **17890** on the sender. [Cast runtime packages](https://github.com/gpkvt/cosmic-ext-cast-applet/tree/eaaea13aba02d598b3c86eb086291cd0f6bdf2ac#installation) · [ScreenCast portal API](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)
 
 ## Plugin infrastructure
 
