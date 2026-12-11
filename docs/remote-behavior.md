@@ -74,12 +74,14 @@ and records the result in Diag. If the Flipper returns unfamiliar output,
 Diag shows a short printable excerpt of the IR command reply. An uncertain
 transmission is never retried. [Captured Flipper remote](../data/infrared/Nebular.ir).
 
-Nebula sends the IR command directly and never queries, closes or reopens the
-running Flipper app. The former app-restoration option is disabled because
-loader operations were associated with device reboots. Existing configuration
-fields are ignored for this feature. If the infrared transmitter is busy,
-close the conflicting operation on the Flipper itself and retry manually.
-An uncertain IR transmission is not replayed.
+The official firmware declares the IR CLI command non-parallel-safe.
+Nebula uses the parallel-safe, read-only `loader info` command before IR.
+Only the explicit idle response permits transmission; active or unknown
+loader state suppresses IR. Nebula never closes or reopens an app, and
+legacy app-restoration fields are ignored. The check is not atomic with IR
+transmission; do not launch another app during wake. If infrared is busy,
+return to the Flipper home screen and retry manually. An uncertain IR
+transmission is not replayed.
 
 #### Captured Capsule 3 Laser IR codes
 
