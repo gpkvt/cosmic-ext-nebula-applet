@@ -67,7 +67,7 @@ that do not exit with Back, and transport failures are reported in Diag.
 Nebula never forces an exit or confirms a dialog. Do not interact with the
 Flipper during the sequence. Reopening starts the app afresh; its original
 screen, unsaved data and launch arguments are not restored. See [configuration
-options](setup.md#configuration) for an optional exact path override.
+options](setup.md#settings-overview) for an optional exact path override.
 
 To use the remote directly on a Flipper, upload the `.ir` file to
 **qFlipper → File Manager → SD Card → infrared**. On the Flipper, open
