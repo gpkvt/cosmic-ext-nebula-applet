@@ -107,8 +107,13 @@ impl Config {
     }
 
     pub fn flipper_app_restore(&self) -> Option<crate::flipper::AppRestore> {
-        // Legacy settings remain readable, but never enable loader operations.
-        None
+        // Automatic detection does not need an opt-in. An explicitly saved
+        // name/path pair can disambiguate apps outside the standard directory.
+        (self.flipper_restore_app && crate::flipper::valid_loader_value(&self.flipper_app_name)
+            && crate::flipper::valid_app_path(&self.flipper_app_path)).then(|| crate::flipper::AppRestore {
+            name: self.flipper_app_name.clone(),
+            path: self.flipper_app_path.clone(),
+        })
     }
 
     pub fn path() -> Result<PathBuf, String> {
@@ -167,6 +172,23 @@ mod tests {
         assert!(invalid.save_to(&path).is_err());
         assert_eq!(Config::load_from(&path).unwrap(), original);
     }
+    #[test]
+    fn exact_flipper_app_mapping_is_optional_and_validated() {
+        assert!(Config::default().flipper_app_restore().is_none());
+        let mut config = Config {
+            flipper_app_name: "Temp sensors reader".into(),
+            flipper_app_path: "/ext/apps/GPIO/unitemp.fap".into(),
+            ..Config::default()
+        };
+        assert!(config.flipper_app_restore().is_none());
+        config.flipper_restore_app = true;
+        let mapping = config.flipper_app_restore().unwrap();
+        assert_eq!(mapping.name, "Temp sensors reader");
+        assert_eq!(mapping.path, "/ext/apps/GPIO/unitemp.fap");
+        config.flipper_app_path = "/ext/apps/../unitemp.fap".into();
+        assert!(config.flipper_app_restore().is_none());
+    }
+
     #[test]
     fn desktop_integration_is_opt_in() {
         let config: Config = serde_json::from_str(r#"{}"#).unwrap();

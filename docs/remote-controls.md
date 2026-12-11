@@ -57,13 +57,17 @@ the Flipper returns unfamiliar output, Diag includes a short console excerpt.
 The desktop user needs access to the Flipper serial device. Close any other
 application using the Flipper serial console first.
 
-Enable **Close and reopen the Flipper app for IR** in Advanced settings to
-temporarily close the running app during either Flipper wake action. Nebula
-uses the loader's app list for built-in apps. For an SD-card app, enter its
-exact loader name and absolute `/ext/…/app.fap` path. The previously supported
-Unitemp installation keeps working with blank fields. Nebula verifies the
-launch target before closing the app and reports the reopen result in Diag.
-Apps that decline the graceful close request must be closed on the Flipper.
+Nebula automatically detects the running Flipper app, resolves its restart
+target, and exits it through normal Back-button navigation (not `loader close`).
+It waits for two idle loader reports, sends IR once, reopens the original app
+and verifies its name. Built-in apps use their listed names; SD-card apps use
+a unique installed FAP matching the running thread's AppID. No configuration
+is required for uniquely identified apps. Unknown or ambiguous targets, apps
+that do not exit with Back, and transport failures are reported in Diag.
+Nebula never forces an exit or confirms a dialog. Do not interact with the
+Flipper during the sequence. Reopening starts the app afresh; its original
+screen, unsaved data and launch arguments are not restored. See [configuration
+options](setup.md#settings-overview) for an optional exact path override.
 
 To use the remote directly on a Flipper, upload the `.ir` file to
 **qFlipper → File Manager → SD Card → infrared**. On the Flipper, open

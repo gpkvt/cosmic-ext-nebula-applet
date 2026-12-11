@@ -74,12 +74,26 @@ and records the result in Diag. If the Flipper returns unfamiliar output,
 Diag shows a short printable excerpt of the IR command reply. An uncertain
 transmission is never retried. [Captured Flipper remote](../data/infrared/Nebular.ir).
 
-Nebula sends the IR command directly and never queries, closes or reopens the
-running Flipper app. The former app-restoration option is disabled because
-loader operations were associated with device reboots. Existing configuration
-fields are ignored for this feature. If the infrared transmitter is busy,
-close the conflicting operation on the Flipper itself and retry manually.
-An uncertain IR transmission is not replayed.
+The official firmware declares the IR CLI command non-parallel-safe.
+Nebula identifies the running app with `loader info`, resolves listed app
+names or a unique FAP using `top 0`, `storage tree /ext/apps` and `storage stat`,
+and rechecks the original app before interacting with it. An explicit saved
+name/path mapping can override automatic resolution. The CLI reports a name,
+not the original external launch path or arguments; matching an AppID to a
+unique installed filename is not a guarantee of the original path.
+
+To avoid `loader close` / FuriSignalExit bypassing an app's cleanup, Nebula
+uses the normal GUI Back press, short and release events, at most four taps.
+It waits one second before polling, requires two idle observations separated
+by 500 ms, then rechecks projector standby authorization immediately before
+IR. After a complete IR reply (including rejection) or expired authorization,
+it reopens only the original app and verifies its running name. If the serial
+transport fails, it sends no further commands, and reports restoration as
+unconfirmed. It never replays IR or launch commands or forces confirmation
+dialogs. The app is restarted, not resumed at its original screen. The checks
+are non-atomic; do not interact with the Flipper during the sequence. Serial
+command phases, without app paths, are recorded in the applet's journal for
+crash diagnosis.
 
 #### Captured Capsule 3 Laser IR codes
 

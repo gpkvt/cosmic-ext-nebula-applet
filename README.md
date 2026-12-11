@@ -24,6 +24,8 @@ make install
 
 Add **Nebula Remote** under **COSMIC Settings → Desktop → Panel → Applets**. Turn on the projector and register it using **Settings → Connect** and the on-screen PIN. See the [first-time setup guide](docs/setup.md) for the full procedure.
 
+Flipper IR wake detects the running app, exits it through normal Back navigation, sends IR once after confirmed idle, and reopens the app. Unresolved app identities or failed exit checks are reported without forced closure.
+
 ## Documentation
 
 | Guide | Contents |
