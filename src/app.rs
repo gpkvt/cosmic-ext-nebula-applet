@@ -597,8 +597,8 @@ impl App {
             .push(widget::text_input("/dev/serial/by-id/usb-Flipper_Devices_Inc.…-if00", &self.draft.flipper_port)
                 .width(Length::Fill).on_input(Message::FlipperPort))
             .push(widget::text::caption(self.tr(
-                "Aim the Flipper at your Capsule 3 Laser. Nebula checks for standby before sending infrared over USB.",
-                "Flipper auf den Capsule 3 Laser richten. Nebula prüft den Standby vor dem Infrarotbefehl über USB.")))
+                "Aim the Flipper at your Capsule 3 Laser. Nebula checks power or uses the ping fallback before sending infrared over USB.",
+                "Flipper auf den Capsule 3 Laser richten. Nebula prüft den Stromstatus oder verwendet den Ping-Ersatz vor dem Infrarotbefehl über USB.")))
             .push(self.settings_action(self.button(self.tr("Wake via Flipper", "Mit Flipper aufwecken"), Message::WakeFlipper,
                 available && self.selected_flipper().is_some() && self.ip().is_ok_and(remote::has_identity))))
             .push(widget::divider::horizontal::default())

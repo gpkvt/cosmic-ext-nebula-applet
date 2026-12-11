@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use the unanswered-ping fallback for the Advanced Wake via Flipper button as well as the main Power button.
+
 - Let a manual Power press try one Flipper IR command after a missed ping to the saved projector when authenticated power verification is unavailable. Label the standby assumption in Diag.
 
 - Prefer an attached Flipper for confirmed standby wake from the Power button. Preserve early Remote Service power reports during setup and identify missing standby evidence in Diag.
