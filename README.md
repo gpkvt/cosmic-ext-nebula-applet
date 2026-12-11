@@ -150,10 +150,8 @@ Flipper Zero automatically. If multiple are connected, enter the desired path
 under `/dev/serial/by-id/`. Aim the Flipper at the Capsule 3 Laser. The remote
 **Power** button prefers Flipper infrared once the paired projector reports
 standby. **Wake via Flipper** in Advanced settings requests the same IR path
-directly. The applet requires authenticated standby before sending the
-captured Capsule 3 Laser NEC Power signal over the USB console. If the
-registered network remote cannot report power, the main **Power** button
-can also attempt IR once when the saved address does not answer a ping.
+directly. When no current power report is available, either button first pings the
+saved address and can attempt IR once if it gets no reply.
 Diag labels this as assumed standby and still checks for a power-on report.
 The desktop user needs access to the Flipper serial device. Close any other
 application using the Flipper serial console first.

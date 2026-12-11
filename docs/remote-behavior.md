@@ -62,14 +62,13 @@ that unit when several are attached. The Flipper only needs to be connected
 over USB and aimed at the projector.
 
 The Remote Service handshake retains power reports received before setup
-finishes. If the registered remote cannot report power, a manual **Power**
-press with a selected Flipper sends one ICMP ping to the saved projector
-address. A completed ping without a reply authorizes one IR attempt under
+finishes. When no current power report is available, either **Power** or **Wake via
+Flipper** with a selected Flipper pings the saved projector address before
+trying a new network handshake. A completed ping without a reply authorizes one IR attempt under
 the user's standby assumption. A reply or ping error leaves the existing
 non-toggle wake paths available. A missed ping can occur while the projector
 is awake, and the captured NEC Power signal can then turn it off.
 
-The separate **Wake via Flipper** action requires authenticated standby.
 After either IR action, Nebula checks for an authenticated power-on report
 and records the result in Diag. An uncertain transmission is never retried. [Captured Flipper remote](../data/infrared/Nebular.ir).
 

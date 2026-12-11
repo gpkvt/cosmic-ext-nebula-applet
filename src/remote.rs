@@ -563,6 +563,17 @@ async fn toggle_power_with_session(config: crate::config::Config, session: &mut 
             return (true, wake_preferred(ip, session, "Network remote reports standby.".into(), &config.flipper_port).await);
         }
         if let Some(remote) = session.take() { close(remote).await; }
+        let mut flipper_note = None;
+        if previous_power.is_none() {
+            if let Some(port) = attached_flipper(&config.flipper_port).await {
+                match try_ping_flipper_wake(ip, port).await {
+                    Ok(result) => return (true, result),
+                    Err(reason) => flipper_note = Some(reason),
+                }
+            } else {
+                flipper_note = Some("No eligible Flipper USB port selected.".into());
+            }
+        }
 
         // If no usable interactive session exists, a single fresh settled
         // handshake can both choose the action and authorize standby. Avoid
@@ -579,12 +590,8 @@ async fn toggle_power_with_session(config: crate::config::Config, session: &mut 
             }
             Err(error) => {
                 initial = format!("Initial network power check unavailable: {error}");
-                if let Some(port) = attached_flipper(&config.flipper_port).await {
-                    match ping_for_manual_wake(ip).await {
-                        Ok(true) => return (true, wake_flipper_after_ping(ip, port).await),
-                        Ok(false) => initial.push_str(" Projector answered ping; no Flipper IR sent."),
-                        Err(error) => initial.push_str(&format!(" Ping check unavailable; no Flipper IR sent: {error}")),
-                    }
+                if let Some(reason) = flipper_note {
+                    initial.push_str(&format!(" {reason}"));
                 }
             }
         }
@@ -833,12 +840,16 @@ pub async fn wake_bluetooth(ip: Option<Ipv4Addr>, mac: Mac) -> KeyResult {
 }
 
 // One bounded, authenticated network recheck after a transport wake attempt.
-/// Explicit Flipper action for the Capsule 3 Laser IR signal. Because it
-/// toggles power, only a live, pinned standby report permits transmission.
+/// Explicit Flipper action for the registered Capsule 3 Laser.
 pub async fn wake_flipper(ip: Ipv4Addr, port: String) -> KeyResult {
-    let remote = retry_before_power(|| connect_power(ip)).await
-        .map_err(|error| format!("Flipper IR not sent: no authenticated standby report. {error}"))?;
-    wake_flipper_on(ip, remote, port).await
+    require_pinned_identity(ip)?;
+    match try_ping_flipper_wake(ip, port.clone()).await {
+        Ok(result) => result,
+        Err(reason) => match retry_before_power(|| connect_power(ip)).await {
+            Ok(remote) => wake_flipper_on(ip, remote, port).await,
+            Err(error) => Err(format!("{reason} Network power check unavailable: {error}")),
+        },
+    }
 }
 
 async fn attached_flipper(configured: &str) -> Option<String> {
@@ -873,7 +884,7 @@ async fn wake_flipper_on(ip: Ipv4Addr, remote: AndroidTvRemote, port: String) ->
     verify_flipper_wake(ip, "", result).await
 }
 
-async fn ping_for_manual_wake(ip: Ipv4Addr) -> Result<bool, String> {
+async fn require_unanswered_ping(ip: Ipv4Addr) -> Result<(), String> {
     let mut ping = tokio::process::Command::new("ping");
     ping.args(["-n", "-c", "1", "-W", "1", &ip.to_string()])
         .stdin(std::process::Stdio::null())
@@ -881,24 +892,29 @@ async fn ping_for_manual_wake(ip: Ipv4Addr) -> Result<bool, String> {
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     let status = timeout(Duration::from_secs(2), ping.status()).await
-        .map_err(|_| "Ping process timed out.")?
-        .map_err(|error| error.to_string())?;
-    ping_no_reply(status.code())
+        .map_err(|_| "Ping process timed out; no Flipper IR sent.")?
+        .map_err(|error| format!("Ping check unavailable; no Flipper IR sent: {error}"))?;
+    check_unanswered_ping(status.code())
 }
 
-fn ping_no_reply(code: Option<i32>) -> Result<bool, String> {
+fn check_unanswered_ping(code: Option<i32>) -> Result<(), String> {
     match code {
-        Some(0) => Ok(false),
-        Some(1) => Ok(true),
-        _ => Err("Ping did not complete successfully.".into()),
+        Some(1) => Ok(()),
+        Some(0) => Err("Projector answered ping; no Flipper IR sent.".into()),
+        _ => Err("Ping did not complete successfully; no Flipper IR sent.".into()),
     }
 }
 
-async fn wake_flipper_after_ping(ip: Ipv4Addr, port: String) -> KeyResult {
+// Outer error means the ping declined the IR path. Once selected, the
+// inner result ends this action, including an uncertain transmission.
+async fn try_ping_flipper_wake(ip: Ipv4Addr, port: String) -> Result<KeyResult, String> {
+    require_unanswered_ping(ip).await?;
     const BASIS: &str = "Standby assumed from no ping reply. ";
-    let result = tokio::task::spawn_blocking(move || crate::flipper::transmit_power(&port, || true))
-        .await.map_err(|error| format!("{BASIS}Flipper wake worker stopped: {error}"))?;
-    verify_flipper_wake(ip, BASIS, result).await
+    let result = tokio::task::spawn_blocking(move || crate::flipper::transmit_power(&port, || true)).await;
+    Ok(match result {
+        Ok(result) => verify_flipper_wake(ip, BASIS, result).await,
+        Err(error) => Err(format!("{BASIS}Flipper wake worker stopped: {error}")),
+    })
 }
 
 async fn verify_flipper_wake(ip: Ipv4Addr, basis: &str, result: Result<(), String>) -> KeyResult {
@@ -1055,10 +1071,11 @@ mod tests {
 
     #[test]
     fn only_a_completed_ping_with_no_reply_authorizes_the_manual_flipper_fallback() {
-        assert!(!ping_no_reply(Some(0)).unwrap());
-        assert!(ping_no_reply(Some(1)).unwrap());
-        assert!(ping_no_reply(Some(2)).is_err());
-        assert!(ping_no_reply(None).is_err());
+        assert!(check_unanswered_ping(Some(1)).is_ok());
+        assert!(check_unanswered_ping(Some(0)).unwrap_err().contains("answered ping"));
+        for code in [Some(2), None] {
+            assert!(check_unanswered_ping(code).unwrap_err().contains("no Flipper IR sent"));
+        }
     }
 
     #[test]
