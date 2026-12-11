@@ -54,10 +54,18 @@ The applet's Back button has been observed waking the projector; the Power actio
 
 ### Flipper Zero infrared
 
-**Settings → Adv. → Wake via Flipper** is a separate, explicit action. Nebula
-detects a single attached Flipper by its stable USB serial path. A configured
-path selects that unit when several are attached. The Flipper only needs to be
-connected over USB and aimed at the projector.
+The remote **Power** button prefers Flipper IR over BACK when the pinned
+projector reports standby and a Flipper can be selected. **Settings → Adv. →
+Wake via Flipper** requests the IR path directly. Nebula detects a single
+attached Flipper by its stable USB serial path. A configured path selects
+that unit when several are attached. The Flipper only needs to be connected
+over USB and aimed at the projector.
+
+The Remote Service handshake retains power reports received before setup
+finishes. A missing power report leaves the state unknown and appears in
+Diag. Normal Power can still use its existing non-toggle wake paths while
+the state is unknown. A selected Flipper attempt ends with authenticated
+verification and its result is recorded in Diag.
 
 The Capsule 3 Laser **Power** entry in the bundled Flipper remote is NEC
 address `0x88`, command `0x10`. Nebula transmits it through the documented
