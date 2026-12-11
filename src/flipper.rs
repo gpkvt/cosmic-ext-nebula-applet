@@ -133,6 +133,7 @@ const NO_APP: &str = "No application is running";
 const SETTLE: Duration = Duration::from_secs(1);
 const POLL_DELAY: Duration = Duration::from_millis(500);
 const LOADER_POLLS: usize = 6;
+const MAX_BACK_TAPS: usize = 4;
 
 #[derive(Debug)]
 struct RunningApp {
@@ -242,26 +243,62 @@ fn resolve_app(
     Ok(RunningApp { name, target })
 }
 
-// A successful close reply acknowledges FuriSignalExit, not completed app
-// teardown. Avoid querying during the first teardown interval, then require
-// two consecutive idle observations before transmitting or reopening.
-fn wait_until_idle(
+// Use the normal UI exit path, not loader close/FuriSignalExit: some
+// scene-based apps bypass worker cleanup on the latter and can reboot.
+// The official GUI drops a short event without a preceding press and
+// view_dispatcher waits for release before exiting, so send all three.
+fn back_tap(
+    exchange: &mut impl FnMut(&str) -> Result<String, String>,
+    pause: &mut impl FnMut(Duration),
+) -> Result<(), String> {
+    let press = exchange("input send back press")?;
+    if !press.trim().is_empty() {
+        return Err("Flipper rejected the Back press.".into());
+    }
+    pause(Duration::from_millis(80));
+    let short = exchange("input send back short")?;
+    let release = exchange("input send back release")?;
+    if !short.trim().is_empty() || !release.trim().is_empty() {
+        return Err("Flipper returned an unexpected Back event reply.".into());
+    }
+    Ok(())
+}
+
+fn exit_app(
     exchange: &mut impl FnMut(&str) -> Result<String, String>,
     pause: &mut impl FnMut(Duration),
     previous: &str,
 ) -> Result<(), String> {
-    pause(SETTLE);
-    let mut idle = false;
-    for _ in 0..LOADER_POLLS {
+    for _ in 0..MAX_BACK_TAPS {
+        back_tap(exchange, pause)?;
+        pause(SETTLE);
+        // Wait twice before sending another Back. Never press Back on a
+        // different app or after observing idle. Never confirm dialogs.
         match loader_state(exchange)?.as_deref() {
-            None if idle => return Ok(()),
-            None => idle = true,
-            Some(name) if name == previous && !idle => {}
-            _ => return Err("Another app started or the loader state changed during shutdown.".into()),
+            None => {
+                pause(POLL_DELAY);
+                return match loader_state(exchange)? {
+                    None => Ok(()),
+                    Some(_) => Err("Another app started while the loader was settling.".into()),
+                };
+            }
+            Some(name) if name == previous => {}
+            _ => return Err("Another app started during the exit sequence.".into()),
         }
         pause(POLL_DELAY);
+        match loader_state(exchange)?.as_deref() {
+            None => {
+                pause(POLL_DELAY);
+                return match loader_state(exchange)? {
+                    None => Ok(()),
+                    Some(_) => Err("Another app started while the loader was settling.".into()),
+                };
+            }
+            Some(name) if name == previous => {}
+            _ => return Err("Another app started during the exit sequence.".into()),
+        }
     }
-    Err("Flipper did not confirm a settled idle loader after the exit request.".into())
+    Err("Flipper app did not exit after bounded Back navigation; no confirmation was forced.".into())
 }
 
 fn restore_app(
@@ -314,12 +351,7 @@ fn send_power(
         if loader_state(&mut exchange)?.as_deref() != Some(app.name.as_str()) || !confirmed_standby() {
             return Err("Flipper app or projector state changed before close. No IR command sent.".into());
         }
-        let reply = exchange("loader close")
-            .map_err(|error| format!("Exit request for {} unconfirmed: {error}. No IR command sent.", app.name))?;
-        if reply.trim() != format!("Application \"{}\" was closed", app.name) {
-            return Err(format!("{} did not accept graceful exit. No IR command sent.", app.name));
-        }
-        wait_until_idle(&mut exchange, &mut pause, &app.name)
+        exit_app(&mut exchange, &mut pause, &app.name)
             .map_err(|error| format!("{} exit not confirmed: {error}. No IR command sent.", app.name))?;
         Some(app)
     } else {
@@ -504,15 +536,17 @@ mod tests {
     }
 
     #[test]
-    fn close_waits_for_idle_and_restores_builtin_after_ir() {
+    fn back_exit_waits_for_idle_and_restores_builtin_after_ir() {
         const NAME: &str = "Application \"Infrared\" is running";
         for ir in [Ok(""), Ok("INFRARED is busy. Exiting.")] {
             let result = scripted(&[
                 ("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
                 ("loader list", Ok("Apps:\r\n\tInfrared\r\n")),
                 (LOADER_INFO, Ok(NAME)),
-                ("loader close", Ok("Application \"Infrared\" was closed")),
-                (LOADER_INFO, Ok(NAME)), (LOADER_INFO, Ok(NO_APP)), (LOADER_INFO, Ok(NO_APP)),
+                ("input send back press", Ok("")), ("input send back short", Ok("")), ("input send back release", Ok("")),
+                (LOADER_INFO, Ok(NAME)), (LOADER_INFO, Ok(NAME)),
+                ("input send back press", Ok("")), ("input send back short", Ok("")), ("input send back release", Ok("")),
+                (LOADER_INFO, Ok(NO_APP)), (LOADER_INFO, Ok(NO_APP)),
                 (CAPSULE_3_LASER_POWER, ir),
                 (LOADER_INFO, Ok(NO_APP)), ("loader open \"Infrared\"", Ok("")),
                 (LOADER_INFO, Ok(NAME)),
@@ -536,7 +570,7 @@ mod tests {
             ("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
             ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), ("top 0", Ok(top)),
             ("storage tree /ext/apps", Ok(tree)), ("storage stat \"/ext/apps/GPIO/unitemp.fap\"", Ok("File, size: 123b")),
-            (LOADER_INFO, Ok(NAME)), ("loader close", Ok("Application \"Temp sensors reader\" was closed")),
+            (LOADER_INFO, Ok(NAME)), ("input send back press", Ok("")), ("input send back short", Ok("")), ("input send back release", Ok("")),
             (LOADER_INFO, Ok(NO_APP)), (LOADER_INFO, Ok(NO_APP)),
             (CAPSULE_3_LASER_POWER, Ok("")), (LOADER_INFO, Ok(NO_APP)),
             ("loader open \"/ext/apps/GPIO/unitemp.fap\"", Ok("")), (LOADER_INFO, Ok(NAME)),
@@ -545,17 +579,37 @@ mod tests {
     }
 
     #[test]
-    fn declined_close_or_changed_app_never_transmits_ir() {
+    fn changed_app_or_lost_back_reply_never_transmits_ir() {
         const NAME: &str = "Application \"Infrared\" is running";
-        for (state, close_reply) in [
-            (NO_APP, None),
-            (NAME, Some("Application \"Infrared\" has to be closed manually")),
-        ] {
-            let mut steps = vec![("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
-                ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), (LOADER_INFO, Ok(state))];
-            if let Some(reply) = close_reply { steps.push(("loader close", Ok(reply))); }
-            assert!(scripted(&steps, || true).is_err());
+        assert!(scripted(&[
+            ("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
+            ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), (LOADER_INFO, Ok(NO_APP)),
+        ], || true).is_err());
+        assert!(scripted(&[
+            ("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
+            ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), (LOADER_INFO, Ok(NAME)),
+            ("input send back press", Ok("")), ("input send back short", Err("Disconnected")),
+        ], || true).is_err());
+        assert!(scripted(&[
+            ("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
+            ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), (LOADER_INFO, Ok(NAME)),
+            ("input send back press", Ok("")), ("input send back short", Ok("")),
+            ("input send back release", Ok("")), (LOADER_INFO, Ok("Application \"Other\" is running")),
+        ], || true).is_err());
+    }
+
+    #[test]
+    fn app_that_does_not_exit_never_gets_forced_or_ir() {
+        const NAME: &str = "Application \"Infrared\" is running";
+        let mut steps = vec![("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
+            ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), (LOADER_INFO, Ok(NAME))];
+        for _ in 0..MAX_BACK_TAPS {
+            steps.extend([
+                ("input send back press", Ok("")), ("input send back short", Ok("")),
+                ("input send back release", Ok("")), (LOADER_INFO, Ok(NAME)), (LOADER_INFO, Ok(NAME)),
+            ]);
         }
+        assert!(scripted(&steps, || true).unwrap_err().contains("no confirmation was forced"));
     }
 
     #[test]
@@ -564,7 +618,7 @@ mod tests {
         let result = scripted(&[
             ("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
             ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), (LOADER_INFO, Ok(NAME)),
-            ("loader close", Ok("Application \"Infrared\" was closed")),
+            ("input send back press", Ok("")), ("input send back short", Ok("")), ("input send back release", Ok("")),
             (LOADER_INFO, Ok(NO_APP)), (LOADER_INFO, Ok(NO_APP)),
             (CAPSULE_3_LASER_POWER, Err("Disconnected")),
         ], || true);
@@ -579,7 +633,7 @@ mod tests {
         let result = scripted(&[
             ("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
             ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), (LOADER_INFO, Ok(NAME)),
-            ("loader close", Ok("Application \"Infrared\" was closed")),
+            ("input send back press", Ok("")), ("input send back short", Ok("")), ("input send back release", Ok("")),
             (LOADER_INFO, Ok(NO_APP)), (LOADER_INFO, Ok(NO_APP)),
             (LOADER_INFO, Ok(NO_APP)), ("loader open \"Infrared\"", Ok("")), (LOADER_INFO, Ok(NAME)),
         ], || { let n = checks.get(); checks.set(n + 1); n < 2 });
