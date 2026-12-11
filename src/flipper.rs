@@ -88,7 +88,7 @@ pub(crate) fn valid_app_path(path: &str) -> bool {
 pub(crate) fn transmit_power(
     port: &str,
     app_restore: Option<AppRestore>,
-    confirmed_standby: impl FnOnce() -> bool,
+    confirmed_standby: impl Fn() -> bool,
 ) -> Result<String, String> {
     if !valid_port(port) {
         return Err("Select the Flipper Zero USB serial path in Advanced settings.".into());
@@ -122,37 +122,230 @@ pub(crate) fn transmit_power(
         ));
     }
 
-    let result = send_power(|command| exchange(&mut device, command), app_restore.as_ref(), confirmed_standby);
+    let result = send_power(|command| exchange(&mut device, command), std::thread::sleep, app_restore.as_ref(), confirmed_standby);
     // Restore the terminal even when the command outcome is unknown.
     unsafe { libc::tcsetattr(fd, libc::TCSANOW, &previous) };
     result
 }
 
+const LOADER_INFO: &str = "loader info";
+const NO_APP: &str = "No application is running";
+const SETTLE: Duration = Duration::from_secs(1);
+const POLL_DELAY: Duration = Duration::from_millis(500);
+const LOADER_POLLS: usize = 6;
+
+#[derive(Debug)]
+struct RunningApp {
+    name: String,
+    target: String,
+}
+
+fn running_app(reply: &str) -> Result<Option<&str>, String> {
+    let reply = reply.trim();
+    if reply == NO_APP {
+        return Ok(None);
+    }
+    reply.strip_prefix("Application \"")
+        .and_then(|text| text.strip_suffix("\" is running"))
+        .filter(|name| valid_loader_value(name))
+        .map(Some)
+        .ok_or_else(|| "Unrecognized Flipper loader state.".into())
+}
+
+fn loader_state(exchange: &mut impl FnMut(&str) -> Result<String, String>) -> Result<Option<String>, String> {
+    running_app(&exchange(LOADER_INFO)?).map(|name| name.map(str::to_owned))
+}
+
+fn listed_app(reply: &str, name: &str) -> bool {
+    reply.lines().any(|line| line.strip_prefix('\t').is_some_and(|entry| entry.trim_end() == name))
+}
+
+// Official firmware uses the FAP filename without its extension as the AppID.
+// A one-shot top snapshot exposes that ID alongside the running thread name.
+// Do not guess filenames from display names or accept ambiguous thread matches.
+fn external_app_id(reply: &str, name: &str) -> Option<String> {
+    if !reply.lines().any(|line| line.trim_start().starts_with("AppID") && line.contains("Name") && line.contains("State")) {
+        return None;
+    }
+    let mut ids = reply.lines().filter_map(|line| {
+        let (id, rest) = line.trim_start().split_once(char::is_whitespace)?;
+        let tail = rest.trim_start().strip_prefix(name)?;
+        if !tail.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let fields: Vec<_> = tail.split_whitespace().collect();
+        if fields.len() != 7 || fields[1].parse::<i32>().is_err() || !fields[2].starts_with("0x")
+            || !valid_loader_value(id) || id.contains('/') || id == "." || id == ".." {
+            return None;
+        }
+        Some(id)
+    });
+    let first = ids.next()?;
+    if ids.any(|id| id != first) { return None; }
+    Some(first.into())
+}
+
+fn unique_fap(reply: &str, id: &str) -> Option<String> {
+    let filename = format!("{id}.fap");
+    let mut paths = reply.lines().filter_map(|line| {
+        let (path, size) = line.trim().strip_prefix("[F] ")?.rsplit_once(' ')?;
+        if !size.strip_suffix('b')?.parse::<u64>().ok().is_some_and(|n| n > 0) {
+            return None;
+        }
+        if !path.starts_with("/ext/apps/") || !valid_app_path(path)
+            || path.rsplit('/').next()? != filename {
+            return None;
+        }
+        Some(path)
+    });
+    let first = paths.next()?;
+    if paths.any(|path| path != first) { return None; }
+    Some(first.into())
+}
+
+fn verify_fap(exchange: &mut impl FnMut(&str) -> Result<String, String>, path: &str) -> Result<(), String> {
+    if !valid_app_path(path) {
+        return Err("Invalid Flipper app path.".into());
+    }
+    let reply = exchange(&format!("storage stat \"{path}\""))?;
+    if reply.trim().strip_prefix("File, size: ")
+        .and_then(|size| size.strip_suffix('b'))
+        .and_then(|size| size.parse::<u64>().ok())
+        .is_some_and(|size| size > 0) {
+        Ok(())
+    } else {
+        Err("Could not verify the Flipper app file.".into())
+    }
+}
+
+fn resolve_app(
+    exchange: &mut impl FnMut(&str) -> Result<String, String>,
+    name: String,
+    configured: Option<&AppRestore>,
+) -> Result<RunningApp, String> {
+    // A user-provided exact mapping can disambiguate apps outside /ext/apps.
+    let target = if let Some(app) = configured.filter(|app| app.name == name) {
+        verify_fap(exchange, &app.path)?;
+        app.path.clone()
+    } else if listed_app(&exchange("loader list")?, &name) {
+        name.clone()
+    } else {
+        let snapshot = exchange("top 0")?;
+        let id = external_app_id(&snapshot, &name)
+            .ok_or_else(|| format!("Cannot identify the app ID for {name}."))?;
+        let files = exchange("storage tree /ext/apps")?;
+        let path = unique_fap(&files, &id)
+            .ok_or_else(|| format!("Cannot identify a unique installed FAP for {name} ({id})."))?;
+        verify_fap(exchange, &path)?;
+        path
+    };
+    Ok(RunningApp { name, target })
+}
+
+// A successful close reply acknowledges FuriSignalExit, not completed app
+// teardown. Avoid querying during the first teardown interval, then require
+// two consecutive idle observations before transmitting or reopening.
+fn wait_until_idle(
+    exchange: &mut impl FnMut(&str) -> Result<String, String>,
+    pause: &mut impl FnMut(Duration),
+    previous: &str,
+) -> Result<(), String> {
+    pause(SETTLE);
+    let mut idle = false;
+    for _ in 0..LOADER_POLLS {
+        match loader_state(exchange)?.as_deref() {
+            None if idle => return Ok(()),
+            None => idle = true,
+            Some(name) if name == previous && !idle => {}
+            _ => return Err("Another app started or the loader state changed during shutdown.".into()),
+        }
+        pause(POLL_DELAY);
+    }
+    Err("Flipper did not confirm a settled idle loader after the exit request.".into())
+}
+
+fn restore_app(
+    exchange: &mut impl FnMut(&str) -> Result<String, String>,
+    pause: &mut impl FnMut(Duration),
+    app: &RunningApp,
+) -> Result<String, String> {
+    pause(POLL_DELAY);
+    match loader_state(exchange)?.as_deref() {
+        Some(name) if name == app.name => return Ok(format!(" {} is running again.", app.name)),
+        None => {}
+        _ => return Err("Another Flipper app is active; it was left alone.".into()),
+    }
+    // Never replay a launch even if the reply is lost. No further writes
+    // are safe on a console that has lost synchronization.
+    let reply = exchange(&format!("loader open \"{}\"", app.target))?;
+    pause(SETTLE);
+    for _ in 0..LOADER_POLLS {
+        match loader_state(exchange)?.as_deref() {
+            Some(name) if name == app.name => return Ok(format!(" {} reopened.", app.name)),
+            None => {}
+            _ => return Err("A different Flipper app is running; it was left alone.".into()),
+        }
+        if !reply.trim().is_empty() {
+            return Err("Flipper returned an unexpected launch reply.".into());
+        }
+        pause(POLL_DELAY);
+    }
+    Err("Flipper did not confirm the previous app restarted.".into())
+}
+
 fn send_power(
     mut exchange: impl FnMut(&str) -> Result<String, String>,
-    _app_restore: Option<&AppRestore>,
-    confirmed_standby: impl FnOnce() -> bool,
+    mut pause: impl FnMut(Duration),
+    app_restore: Option<&AppRestore>,
+    confirmed_standby: impl Fn() -> bool,
 ) -> Result<String, String> {
-    let info = exchange("info device")
-        .map_err(|error| format!("Flipper device check failed; no IR sent: {error}"))?;
+    let info = exchange("info device").map_err(|error| format!("Flipper device check failed: {error}"))?;
     if !info.to_ascii_lowercase().contains("firmware") {
         return Err("The USB device did not return Flipper firmware information.".into());
     }
-    // The official firmware marks the IR CLI command as non-parallel-safe.
-    // Read only the loader state (a parallel-safe CLI command); never close,
-    // reopen or identify a launch target. Unknown replies fail closed.
-    let state = exchange("loader info")
-        .map_err(|error| format!("Flipper loader status unavailable; no IR sent: {error}"))?;
-    require_idle_loader(&state)?;
-    send_ir(&mut exchange, confirmed_standby)?;
-    Ok("Flipper accepted the Capsule 3 Laser IR command.".into())
-}
-
-fn require_idle_loader(reply: &str) -> Result<(), String> {
-    if reply.trim() == "No application is running" {
-        Ok(())
+    if !confirmed_standby() {
+        return Err("Authenticated standby is no longer established. No IR command sent.".into());
+    }
+    let name = loader_state(&mut exchange)
+        .map_err(|error| format!("Flipper loader inspection failed: {error}. No IR command sent."))?;
+    let app = if let Some(name) = name {
+        let app = resolve_app(&mut exchange, name, app_restore)
+            .map_err(|error| format!("{error} The app was left open; no IR command sent."))?;
+        if loader_state(&mut exchange)?.as_deref() != Some(app.name.as_str()) || !confirmed_standby() {
+            return Err("Flipper app or projector state changed before close. No IR command sent.".into());
+        }
+        let reply = exchange("loader close")
+            .map_err(|error| format!("Exit request for {} unconfirmed: {error}. No IR command sent.", app.name))?;
+        if reply.trim() != format!("Application \"{}\" was closed", app.name) {
+            return Err(format!("{} did not accept graceful exit. No IR command sent.", app.name));
+        }
+        wait_until_idle(&mut exchange, &mut pause, &app.name)
+            .map_err(|error| format!("{} exit not confirmed: {error}. No IR command sent.", app.name))?;
+        Some(app)
     } else {
-        Err("Flipper is running an app or its loader state is unknown. No IR sent. Return to the Flipper home screen and retry manually.".into())
+        None
+    };
+
+    // Restore after a completed IR reply (success or rejection) and if
+    // projector authorization expired. If transport broke, avoid sending
+    // anything more to the potentially reset or desynchronized device.
+    let mut transport_failed = false;
+    let ir = send_ir(&mut |command| {
+        let result = exchange(command);
+        transport_failed = result.is_err();
+        result
+    }, confirmed_standby);
+    let restored = match app {
+        Some(app) if transport_failed => Err(format!("{} was closed; serial transport failed, so it was not reopened automatically.", app.name)),
+        Some(app) => restore_app(&mut exchange, &mut pause, &app)
+            .map_err(|error| format!("{} restart unconfirmed: {error}", app.name)),
+        None => Ok(String::new()),
+    };
+    match (ir, restored) {
+        (Ok(()), Ok(note)) => Ok(format!("Flipper accepted the Capsule 3 Laser IR command.{note}")),
+        (Ok(()), Err(error)) => Ok(format!("Flipper accepted the Capsule 3 Laser IR command. {error}")),
+        (Err(error), Ok(note)) => Err(format!("{error}{note}")),
+        (Err(error), Err(restore)) => Err(format!("{error} {restore}")),
     }
 }
 
@@ -199,14 +392,22 @@ fn response_body<'a>(text: &'a str, command: &str) -> Option<&'a str> {
 }
 
 fn exchange(device: &mut File, command: &str) -> Result<String, String> {
-    let deadline = Instant::now() + IO_TIMEOUT;
+    // Large read-only inventory replies are still bounded; normal commands
+    // retain the short serial deadline. Log the phase before a possible reset.
+    let inventory = matches!(command, "top 0" | "storage tree /ext/apps");
+    let (timeout, limit) = if inventory { (Duration::from_secs(5), 32768) } else { (IO_TIMEOUT, 8192) };
+    let phase = if command.starts_with("loader open ") { "loader open" }
+        else if command.starts_with("storage stat ") { "storage stat" }
+        else { command };
+    eprintln!("Nebula Flipper serial: {phase}");
+    let deadline = Instant::now() + timeout;
     let fd = device.as_raw_fd();
     wait_ready(fd, libc::POLLOUT, deadline)?;
     device
         .write_all(format!("{command}\r").as_bytes())
         .map_err(|error| error.to_string())?;
     let mut reply = Vec::new();
-    while reply.len() < 8192 {
+    while reply.len() < limit {
         wait_ready(fd, libc::POLLIN, deadline)?;
         let mut bytes = [0; 512];
         match device.read(&mut bytes) {
@@ -279,90 +480,110 @@ mod tests {
         assert_eq!(select_port(&ports, second), Some(second));
     }
 
+    fn scripted(
+        steps: &[(&str, Result<&str, &str>)],
+        standby: impl Fn() -> bool,
+    ) -> Result<String, String> {
+        let mut steps = steps.iter();
+        let result = send_power(|command| {
+            let (expected, reply) = steps.next().expect("unexpected serial command");
+            assert_eq!(command, *expected);
+            reply.map(str::to_owned).map_err(str::to_owned)
+        }, |_| {}, None, standby);
+        assert!(steps.next().is_none(), "serial steps left over");
+        result
+    }
+
     #[test]
-    fn sends_the_captured_signal_once_and_only_after_confirmed_standby() {
-        for standby in [false, true] {
-            let mut commands = Vec::new();
-            let result = send_power(
-                |command| {
-                    commands.push(command.to_owned());
-                    Ok(match command {
-                        "info device" => "firmware",
-                        "loader info" => "No application is running",
-                        CAPSULE_3_LASER_POWER => "",
-                        _ => panic!("unexpected command: {command}"),
-                    }.into())
-                },
-                None,
-                || standby,
-            );
-            assert_eq!(result.is_ok(), standby);
-            assert_eq!(&commands[..2], ["info device", "loader info"]);
-            assert_eq!(
-                &commands[2..],
-                if standby {
-                    &["ir tx NEC 88 10"][..]
-                } else {
-                    &[][..]
-                }
-            );
+    fn idle_flipper_sends_ir_once() {
+        assert!(scripted(&[
+            ("info device", Ok("firmware")), (LOADER_INFO, Ok(NO_APP)),
+            (CAPSULE_3_LASER_POWER, Ok("")),
+        ], || true).is_ok());
+        assert!(scripted(&[("info device", Ok("firmware"))], || false).is_err());
+    }
+
+    #[test]
+    fn close_waits_for_idle_and_restores_builtin_after_ir() {
+        const NAME: &str = "Application \"Infrared\" is running";
+        for ir in [Ok(""), Ok("INFRARED is busy. Exiting.")] {
+            let result = scripted(&[
+                ("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
+                ("loader list", Ok("Apps:\r\n\tInfrared\r\n")),
+                (LOADER_INFO, Ok(NAME)),
+                ("loader close", Ok("Application \"Infrared\" was closed")),
+                (LOADER_INFO, Ok(NAME)), (LOADER_INFO, Ok(NO_APP)), (LOADER_INFO, Ok(NO_APP)),
+                (CAPSULE_3_LASER_POWER, ir),
+                (LOADER_INFO, Ok(NO_APP)), ("loader open \"Infrared\"", Ok("")),
+                (LOADER_INFO, Ok(NAME)),
+            ], || true);
+            assert_eq!(result.is_ok(), ir == Ok(""));
+            assert!(result.unwrap_or_else(|error| error).contains("Infrared reopened."));
         }
     }
 
     #[test]
-    fn legacy_app_restore_never_closes_or_reopens_apps() {
-        let settings = AppRestore {
-            name: "Sensor tool".into(),
-            path: "/ext/apps/GPIO/Sensor tool.fap".into(),
-        };
-        for ir_reply in [Ok(""), Ok("INFRARED is busy. Exiting."), Err("Disconnected")] {
-            let mut commands = Vec::new();
-            let result = send_power(|command| {
-                commands.push(command.to_owned());
-                match command {
-                    "info device" => Ok("firmware".into()),
-                    "loader info" => Ok("No application is running".into()),
-                    CAPSULE_3_LASER_POWER => ir_reply.map(str::to_owned).map_err(str::to_owned),
-                    _ => panic!("unexpected loader or storage command: {command}"),
-                }
-            }, Some(&settings), || true);
-            assert_eq!(commands, ["info device", "loader info", CAPSULE_3_LASER_POWER]);
-            assert_eq!(result.is_ok(), ir_reply == Ok(""));
-        }
-        let mut commands = Vec::new();
-        assert!(send_power(|command| {
-            commands.push(command.to_owned());
-            Ok(match command {
-                "info device" => "firmware",
-                "loader info" => "No application is running",
-                _ => panic!("unexpected command: {command}"),
-            }.into())
-        }, Some(&settings), || false).is_err());
-        assert_eq!(commands, ["info device", "loader info"]);
+    fn discovers_external_app_by_thread_id_and_unique_file() {
+        let top = "AppID             Name                 State Prio Stack start Stack Stack Min Heap %CPU\r\nunitemp           Temp sensors reader  Blocked  3  0x1234  100  20  50  0.0\r\n";
+        let tree = "\t[D] /ext/apps/GPIO\r\n\t[F] /ext/apps/GPIO/unitemp.fap 123b\r\n";
+        assert_eq!(external_app_id(top, "Temp sensors reader").as_deref(), Some("unitemp"));
+        assert_eq!(unique_fap(tree, "unitemp").as_deref(), Some("/ext/apps/GPIO/unitemp.fap"));
+        assert!(external_app_id(&format!("{top}different Temp sensors reader Blocked 3 0x1234 100 20 50 0.0"), "Temp sensors reader").is_none());
+        assert!(unique_fap(&format!("{tree}\t[F] /ext/apps/Other/unitemp.fap 123b"), "unitemp").is_none());
+        assert!(unique_fap("[F] /ext/apps/../unitemp.fap 123b", "unitemp").is_none());
+        const NAME: &str = "Application \"Temp sensors reader\" is running";
+        let result = scripted(&[
+            ("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
+            ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), ("top 0", Ok(top)),
+            ("storage tree /ext/apps", Ok(tree)), ("storage stat \"/ext/apps/GPIO/unitemp.fap\"", Ok("File, size: 123b")),
+            (LOADER_INFO, Ok(NAME)), ("loader close", Ok("Application \"Temp sensors reader\" was closed")),
+            (LOADER_INFO, Ok(NO_APP)), (LOADER_INFO, Ok(NO_APP)),
+            (CAPSULE_3_LASER_POWER, Ok("")), (LOADER_INFO, Ok(NO_APP)),
+            ("loader open \"/ext/apps/GPIO/unitemp.fap\"", Ok("")), (LOADER_INFO, Ok(NAME)),
+        ], || true);
+        assert!(result.unwrap().contains("Temp sensors reader reopened."));
     }
 
     #[test]
-    fn active_or_unknown_loader_never_sends_ir_or_changes_apps() {
-        for reply in [
-            Ok("Application \"Unitemp\" is running"),
-            Ok("Application \"Infrared\" is running"),
-            Ok(""),
-            Ok("No application is running\r\nUnexpected response"),
-            Err("Disconnected"),
+    fn declined_close_or_changed_app_never_transmits_ir() {
+        const NAME: &str = "Application \"Infrared\" is running";
+        for (state, close_reply) in [
+            (NO_APP, None),
+            (NAME, Some("Application \"Infrared\" has to be closed manually")),
         ] {
-            let mut commands = Vec::new();
-            let result = send_power(|command| {
-                commands.push(command.to_owned());
-                match command {
-                    "info device" => Ok("firmware".into()),
-                    "loader info" => reply.map(str::to_owned).map_err(str::to_owned),
-                    _ => panic!("unexpected command: {command}"),
-                }
-            }, None, || true);
-            assert!(result.unwrap_err().to_ascii_lowercase().contains("no ir sent"));
-            assert_eq!(commands, ["info device", "loader info"]);
+            let mut steps = vec![("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
+                ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), (LOADER_INFO, Ok(state))];
+            if let Some(reply) = close_reply { steps.push(("loader close", Ok(reply))); }
+            assert!(scripted(&steps, || true).is_err());
         }
-        assert!(require_idle_loader("No application is running\r\n").is_ok());
+    }
+
+    #[test]
+    fn lost_ir_transport_never_replays_or_launches_on_desynchronized_console() {
+        const NAME: &str = "Application \"Infrared\" is running";
+        let result = scripted(&[
+            ("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
+            ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), (LOADER_INFO, Ok(NAME)),
+            ("loader close", Ok("Application \"Infrared\" was closed")),
+            (LOADER_INFO, Ok(NO_APP)), (LOADER_INFO, Ok(NO_APP)),
+            (CAPSULE_3_LASER_POWER, Err("Disconnected")),
+        ], || true);
+        assert!(result.unwrap_err().contains("not reopened automatically"));
+    }
+
+    #[test]
+    fn standby_change_after_close_restores_without_ir() {
+        use std::cell::Cell;
+        const NAME: &str = "Application \"Infrared\" is running";
+        let checks = Cell::new(0);
+        let result = scripted(&[
+            ("info device", Ok("firmware")), (LOADER_INFO, Ok(NAME)),
+            ("loader list", Ok("Apps:\r\n\tInfrared\r\n")), (LOADER_INFO, Ok(NAME)),
+            ("loader close", Ok("Application \"Infrared\" was closed")),
+            (LOADER_INFO, Ok(NO_APP)), (LOADER_INFO, Ok(NO_APP)),
+            (LOADER_INFO, Ok(NO_APP)), ("loader open \"Infrared\"", Ok("")), (LOADER_INFO, Ok(NAME)),
+        ], || { let n = checks.get(); checks.set(n + 1); n < 2 });
+        assert!(result.unwrap_err().contains("Infrared reopened."));
     }
 
     #[test]
@@ -379,48 +600,23 @@ mod tests {
 
     #[test]
     fn unexpected_ir_output_is_visible_and_bounded_without_replay() {
-        let mut commands = Vec::new();
-        let message = send_power(
-            |command| {
-                commands.push(command.to_owned());
-                Ok(match command {
-                    "info device" => "firmware".into(),
-                    "loader info" => "No application is running".into(),
-                    _ => format!("Unknown response\x1b\r\n{}", "x".repeat(200)),
-                })
-            },
-            None,
-            || true,
-        ).unwrap_err();
+        let output = format!("Unknown response\x1b\r\n{}", "x".repeat(200));
+        let message = scripted(&[
+            ("info device", Ok("firmware")), (LOADER_INFO, Ok(NO_APP)),
+            (CAPSULE_3_LASER_POWER, Ok(&output)),
+        ], || true).unwrap_err();
         assert!(message.contains("Unknown response"));
         assert!(!message.contains('\x1b'));
         assert!(message.ends_with('…'));
-        assert_eq!(commands, ["info device", "loader info", CAPSULE_3_LASER_POWER]);
     }
 
     #[test]
     fn busy_or_ambiguous_ir_transmission_is_never_replayed() {
-        for response in [
-            Ok("INFRARED is busy. Exiting.\r\n".to_owned()),
-            Err("Disconnected.".to_owned()),
-        ] {
-            let mut commands = Vec::new();
-            let result = send_power(
-                |command| {
-                    commands.push(command.to_owned());
-                    if command.starts_with("ir tx ") {
-                        response.clone()
-                    } else if command == "loader info" {
-                        Ok("No application is running".into())
-                    } else {
-                        Ok("firmware".into())
-                    }
-                },
-                None,
-                || true,
-            );
-            assert!(result.is_err());
-            assert_eq!(commands, ["info device", "loader info", "ir tx NEC 88 10"]);
+        for response in [Ok("INFRARED is busy. Exiting."), Err("Disconnected.")] {
+            assert!(scripted(&[
+                ("info device", Ok("firmware")), (LOADER_INFO, Ok(NO_APP)),
+                (CAPSULE_3_LASER_POWER, response),
+            ], || true).is_err());
         }
     }
 }
