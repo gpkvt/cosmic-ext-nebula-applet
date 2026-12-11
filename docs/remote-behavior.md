@@ -62,19 +62,16 @@ that unit when several are attached. The Flipper only needs to be connected
 over USB and aimed at the projector.
 
 The Remote Service handshake retains power reports received before setup
-finishes. A missing power report leaves the state unknown and appears in
-Diag. Normal Power can still use its existing non-toggle wake paths while
-the state is unknown. A selected Flipper attempt ends with authenticated
-verification and its result is recorded in Diag.
+finishes. If the registered remote cannot report power, a manual **Power**
+press with a selected Flipper sends one ICMP ping to the saved projector
+address. A completed ping without a reply authorizes one IR attempt under
+the user's standby assumption. A reply or ping error leaves the existing
+non-toggle wake paths available. A missed ping can occur while the projector
+is awake, and the captured NEC Power signal can then turn it off.
 
-The Capsule 3 Laser **Power** entry in the bundled Flipper remote is NEC
-address `0x88`, command `0x10`. Nebula transmits it through the documented
-Flipper USB console. Because the signal toggles power, Nebula requires a fresh
-PIN-bound standby report and checks the session again immediately before
-transmitting. If the projector is awake, disconnected, or too deeply asleep
-to answer, the applet sends no IR. After the command, it checks for a power-on
-report and records the result in Diag. An uncertain transmission is never
-retried. [Captured Flipper remote](../data/infrared/Nebular.ir).
+The separate **Wake via Flipper** action requires authenticated standby.
+After either IR action, Nebula checks for an authenticated power-on report
+and records the result in Diag. An uncertain transmission is never retried. [Captured Flipper remote](../data/infrared/Nebular.ir).
 
 #### Captured Capsule 3 Laser IR codes
 

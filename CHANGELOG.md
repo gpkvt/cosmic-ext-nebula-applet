@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let a manual Power press try one Flipper IR command after a missed ping to the saved projector when authenticated power verification is unavailable. Label the standby assumption in Diag.
+
 - Prefer an attached Flipper for confirmed standby wake from the Power button. Preserve early Remote Service power reports during setup and identify missing standby evidence in Diag.
 
 - Detect a single connected Flipper Zero and offer an explicit USB IR wake action for the Capsule 3 Laser. Send the captured signal directly after authenticated standby, then check reported power.
