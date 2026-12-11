@@ -173,6 +173,23 @@ mod tests {
         assert_eq!(Config::load_from(&path).unwrap(), original);
     }
     #[test]
+    fn exact_flipper_app_mapping_is_optional_and_validated() {
+        assert!(Config::default().flipper_app_restore().is_none());
+        let mut config = Config {
+            flipper_app_name: "Temp sensors reader".into(),
+            flipper_app_path: "/ext/apps/GPIO/unitemp.fap".into(),
+            ..Config::default()
+        };
+        assert!(config.flipper_app_restore().is_none());
+        config.flipper_restore_app = true;
+        let mapping = config.flipper_app_restore().unwrap();
+        assert_eq!(mapping.name, "Temp sensors reader");
+        assert_eq!(mapping.path, "/ext/apps/GPIO/unitemp.fap");
+        config.flipper_app_path = "/ext/apps/../unitemp.fap".into();
+        assert!(config.flipper_app_restore().is_none());
+    }
+
+    #[test]
     fn desktop_integration_is_opt_in() {
         let config: Config = serde_json::from_str(r#"{}"#).unwrap();
         assert!(!config.flipper_restore_app);
