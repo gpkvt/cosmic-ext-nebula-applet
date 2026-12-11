@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Generalize Flipper app restoration to built-in apps and configured SD-card FAPs, with the existing Unitemp setting carried forward.
+
 - Add an opt-in setting to close the verified Unitemp app before a Flipper IR wake and reopen it afterwards, with loader verification and Diag feedback.
 
 - Wait for a complete Flipper console prompt after the IR command and include a short reply excerpt when transmission remains unconfirmed.

@@ -157,11 +157,13 @@ the Flipper returns unfamiliar output, Diag includes a short console excerpt.
 The desktop user needs access to the Flipper serial device. Close any other
 application using the Flipper serial console first.
 
-Enable **Close and reopen Unitemp for IR** in Advanced settings to let either
-wake button temporarily close **Temp sensors reader**. Nebula checks for the
-installed `/ext/apps/GPIO/unitemp.fap` and uses the Flipper's graceful close
-command. It reopens Unitemp after the IR attempt and reports the result in
-Diag. If the Flipper asks for manual closure, close Unitemp on the device.
+Enable **Close and reopen the Flipper app for IR** in Advanced settings to
+temporarily close the running app during either Flipper wake action. Nebula
+uses the loader's app list for built-in apps. For an SD-card app, enter its
+exact loader name and absolute `/ext/…/app.fap` path. The previously supported
+Unitemp installation keeps working with blank fields. Nebula verifies the
+launch target before closing the app and reports the reopen result in Diag.
+Apps that decline the graceful close request must be closed on the Flipper.
 
 To use the remote directly on a Flipper, upload the `.ir` file to
 **qFlipper → File Manager → SD Card → infrared**. On the Flipper, open
