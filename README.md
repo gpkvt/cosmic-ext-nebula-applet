@@ -152,7 +152,8 @@ under `/dev/serial/by-id/`. Aim the Flipper at the Capsule 3 Laser. The remote
 standby. **Wake via Flipper** in Advanced settings requests the same IR path
 directly. When no current power report is available, either button first pings the
 saved address and can attempt IR once if it gets no reply.
-Diag labels this as assumed standby and still checks for a power-on report.
+Diag labels this as assumed standby and still checks for a power-on report. If
+the Flipper returns unfamiliar output, Diag includes a short console excerpt.
 The desktop user needs access to the Flipper serial device. Close any other
 application using the Flipper serial console first.
 

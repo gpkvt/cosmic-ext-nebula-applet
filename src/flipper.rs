@@ -124,15 +124,34 @@ fn send_power(
     // success. A busy emitter or uncertain serial write must not be retried.
     let response = exchange(CAPSULE_3_LASER_POWER)
         .map_err(|error| format!("Flipper IR outcome unknown: {error}"))?;
-    if response
-        .split_once(">: ")
-        .is_some_and(|(output, _)| output.trim().is_empty())
-    {
+    let output = response.trim();
+    let lower = output.to_ascii_lowercase();
+    if output.is_empty() {
         Ok(())
-    } else if response.to_ascii_lowercase().contains("infrared is busy") {
+    } else if lower.contains("infrared is busy") {
         Err("Flipper infrared is busy. Close any active IR operation and try again.".into())
+    } else if ["wrong arguments", "usage:", "unknown command"].iter().any(|message| lower.contains(message)) {
+        Err("Flipper rejected the IR command. Check the firmware's ir tx support.".into())
     } else {
-        Err("Flipper returned an unexpected IR response. Transmission was not confirmed.".into())
+        let detail = output.chars()
+            .map(|ch| if ch.is_ascii_graphic() || ch == ' ' { ch } else { ' ' })
+            .collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut detail = detail.chars();
+        let preview: String = detail.by_ref().take(140).collect();
+        let suffix = if detail.next().is_some() { "…" } else { "" };
+        Err(format!("Flipper IR transmission unconfirmed. Console response: {preview}{suffix}"))
+    }
+}
+
+// Read only the body following the echoed command and ending at a complete
+// prompt on its own line. Earlier serial traffic cannot complete this reply.
+fn response_body<'a>(text: &'a str, command: &str) -> Option<&'a str> {
+    let (_, after_echo) = text.split_once(command)?;
+    let after_echo = after_echo.strip_prefix("\r\n").or_else(|| after_echo.strip_prefix('\n'))?;
+    if after_echo == ">: " {
+        Some("")
+    } else {
+        after_echo.strip_suffix("\n>: ")
     }
 }
 
@@ -154,16 +173,7 @@ fn exchange(device: &mut File, command: &str) -> Result<String, String> {
             Err(error) => return Err(error.to_string()),
         }
         let text = String::from_utf8_lossy(&reply);
-        if let Some((_, response)) = text.split_once(command)
-            && response.contains(">: ")
-        {
-            let lower = response.to_ascii_lowercase();
-            if ["usage:", "unknown command", "error"]
-                .iter()
-                .any(|message| lower.contains(message))
-            {
-                return Err("Flipper rejected the serial command.".into());
-            }
+        if let Some(response) = response_body(&text, command) {
             return Ok(response.into());
         }
     }
@@ -236,7 +246,7 @@ mod tests {
                     Ok(if command == "info device" {
                         "firmware"
                     } else {
-                        "\r\n>: "
+                        ""
                     }
                     .into())
                 },
@@ -256,9 +266,39 @@ mod tests {
     }
 
     #[test]
+    fn response_parser_waits_for_the_prompt_after_the_echo() {
+        let command = CAPSULE_3_LASER_POWER;
+        assert_eq!(response_body(&format!(">: {command}\r\n>: "), command), Some(""));
+        assert_eq!(response_body(&format!(">: {command}\r\n\r\n>: "), command), Some("\r"));
+        assert_eq!(response_body(&format!("{command}\r\nwrong >: detail\r\n>:"), command), None);
+        assert_eq!(
+            response_body(&format!("{command}\r\nWrong arguments.\r\n>: "), command),
+            Some("Wrong arguments.\r")
+        );
+    }
+
+    #[test]
+    fn unexpected_ir_output_is_visible_and_bounded_without_replay() {
+        let mut commands = Vec::new();
+        let message = send_power(
+            |command| {
+                commands.push(command.to_owned());
+                Ok(if command == "info device" { "firmware".into() } else {
+                    format!("Unknown response\x1b\r\n{}", "x".repeat(200))
+                })
+            },
+            || true,
+        ).unwrap_err();
+        assert!(message.contains("Unknown response"));
+        assert!(!message.contains('\x1b'));
+        assert!(message.ends_with('…'));
+        assert_eq!(commands, ["info device", CAPSULE_3_LASER_POWER]);
+    }
+
+    #[test]
     fn busy_or_ambiguous_ir_transmission_is_never_replayed() {
         for response in [
-            Ok("INFRARED is busy. Exiting.\r\n>: ".to_owned()),
+            Ok("INFRARED is busy. Exiting.\r\n".to_owned()),
             Err("Disconnected.".to_owned()),
         ] {
             let mut commands = Vec::new();
