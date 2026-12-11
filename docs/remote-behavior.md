@@ -93,7 +93,7 @@ unconfirmed. It never replays IR or launch commands or forces confirmation
 dialogs. The app is restarted, not resumed at its original screen. The checks
 are non-atomic; do not interact with the Flipper during the sequence. Serial
 command phases, without app paths, are recorded in the applet's journal for
-crash diagnosis.
+crash diagnosis. A transport failure also includes the failing command phase in Diag, independently of journal availability.
 
 #### Captured Capsule 3 Laser IR codes
 
