@@ -133,15 +133,27 @@ fn send_power(
     _app_restore: Option<&AppRestore>,
     confirmed_standby: impl FnOnce() -> bool,
 ) -> Result<String, String> {
-    let info = exchange("info device")?;
+    let info = exchange("info device")
+        .map_err(|error| format!("Flipper device check failed; no IR sent: {error}"))?;
     if !info.to_ascii_lowercase().contains("firmware") {
         return Err("The USB device did not return Flipper firmware information.".into());
     }
-    // Do not query or manipulate the loader. On the official firmware the
-    // loader-close/reopen sequence can reboot the device with another app active.
-    // The old opt-in is intentionally ignored, including in existing configs.
+    // The official firmware marks the IR CLI command as non-parallel-safe.
+    // Read only the loader state (a parallel-safe CLI command); never close,
+    // reopen or identify a launch target. Unknown replies fail closed.
+    let state = exchange("loader info")
+        .map_err(|error| format!("Flipper loader status unavailable; no IR sent: {error}"))?;
+    require_idle_loader(&state)?;
     send_ir(&mut exchange, confirmed_standby)?;
     Ok("Flipper accepted the Capsule 3 Laser IR command.".into())
+}
+
+fn require_idle_loader(reply: &str) -> Result<(), String> {
+    if reply.trim() == "No application is running" {
+        Ok(())
+    } else {
+        Err("Flipper is running an app or its loader state is unknown. No IR sent. Return to the Flipper home screen and retry manually.".into())
+    }
 }
 
 fn send_ir(
@@ -274,20 +286,20 @@ mod tests {
             let result = send_power(
                 |command| {
                     commands.push(command.to_owned());
-                    Ok(if command == "info device" {
-                        "firmware"
-                    } else {
-                        ""
-                    }
-                    .into())
+                    Ok(match command {
+                        "info device" => "firmware",
+                        "loader info" => "No application is running",
+                        CAPSULE_3_LASER_POWER => "",
+                        _ => panic!("unexpected command: {command}"),
+                    }.into())
                 },
                 None,
                 || standby,
             );
             assert_eq!(result.is_ok(), standby);
-            assert_eq!(&commands[..1], ["info device"]);
+            assert_eq!(&commands[..2], ["info device", "loader info"]);
             assert_eq!(
-                &commands[1..],
+                &commands[2..],
                 if standby {
                     &["ir tx NEC 88 10"][..]
                 } else {
@@ -298,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_app_restore_never_queries_closes_or_reopens_apps() {
+    fn legacy_app_restore_never_closes_or_reopens_apps() {
         let settings = AppRestore {
             name: "Sensor tool".into(),
             path: "/ext/apps/GPIO/Sensor tool.fap".into(),
@@ -309,19 +321,48 @@ mod tests {
                 commands.push(command.to_owned());
                 match command {
                     "info device" => Ok("firmware".into()),
+                    "loader info" => Ok("No application is running".into()),
                     CAPSULE_3_LASER_POWER => ir_reply.map(str::to_owned).map_err(str::to_owned),
                     _ => panic!("unexpected loader or storage command: {command}"),
                 }
             }, Some(&settings), || true);
-            assert_eq!(commands, ["info device", CAPSULE_3_LASER_POWER]);
+            assert_eq!(commands, ["info device", "loader info", CAPSULE_3_LASER_POWER]);
             assert_eq!(result.is_ok(), ir_reply == Ok(""));
         }
         let mut commands = Vec::new();
         assert!(send_power(|command| {
             commands.push(command.to_owned());
-            Ok("firmware".into())
+            Ok(match command {
+                "info device" => "firmware",
+                "loader info" => "No application is running",
+                _ => panic!("unexpected command: {command}"),
+            }.into())
         }, Some(&settings), || false).is_err());
-        assert_eq!(commands, ["info device"]);
+        assert_eq!(commands, ["info device", "loader info"]);
+    }
+
+    #[test]
+    fn active_or_unknown_loader_never_sends_ir_or_changes_apps() {
+        for reply in [
+            Ok("Application \"Unitemp\" is running"),
+            Ok("Application \"Infrared\" is running"),
+            Ok(""),
+            Ok("No application is running\r\nUnexpected response"),
+            Err("Disconnected"),
+        ] {
+            let mut commands = Vec::new();
+            let result = send_power(|command| {
+                commands.push(command.to_owned());
+                match command {
+                    "info device" => Ok("firmware".into()),
+                    "loader info" => reply.map(str::to_owned).map_err(str::to_owned),
+                    _ => panic!("unexpected command: {command}"),
+                }
+            }, None, || true);
+            assert!(result.unwrap_err().to_ascii_lowercase().contains("no ir sent"));
+            assert_eq!(commands, ["info device", "loader info"]);
+        }
+        assert!(require_idle_loader("No application is running\r\n").is_ok());
     }
 
     #[test]
@@ -342,8 +383,10 @@ mod tests {
         let message = send_power(
             |command| {
                 commands.push(command.to_owned());
-                Ok(if command == "info device" { "firmware".into() } else {
-                    format!("Unknown response\x1b\r\n{}", "x".repeat(200))
+                Ok(match command {
+                    "info device" => "firmware".into(),
+                    "loader info" => "No application is running".into(),
+                    _ => format!("Unknown response\x1b\r\n{}", "x".repeat(200)),
                 })
             },
             None,
@@ -352,7 +395,7 @@ mod tests {
         assert!(message.contains("Unknown response"));
         assert!(!message.contains('\x1b'));
         assert!(message.ends_with('…'));
-        assert_eq!(commands, ["info device", CAPSULE_3_LASER_POWER]);
+        assert_eq!(commands, ["info device", "loader info", CAPSULE_3_LASER_POWER]);
     }
 
     #[test]
@@ -367,6 +410,8 @@ mod tests {
                     commands.push(command.to_owned());
                     if command.starts_with("ir tx ") {
                         response.clone()
+                    } else if command == "loader info" {
+                        Ok("No application is running".into())
                     } else {
                         Ok("firmware".into())
                     }
@@ -375,7 +420,7 @@ mod tests {
                 || true,
             );
             assert!(result.is_err());
-            assert_eq!(commands, ["info device", "ir tx NEC 88 10"]);
+            assert_eq!(commands, ["info device", "loader info", "ir tx NEC 88 10"]);
         }
     }
 }
