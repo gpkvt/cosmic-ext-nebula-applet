@@ -17,6 +17,7 @@ pub struct Config {
     pub broadcast: String,
     pub bluetooth_mac: String,
     pub flipper_port: String,
+    pub flipper_restore_unitemp: bool,
     pub call_enabled: bool,
     pub call_mute: bool,
     pub call_pause: bool,
@@ -26,7 +27,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { ip: String::new(), wifi_mac: String::new(), broadcast: "255.255.255.255".into(), bluetooth_mac: String::new(), flipper_port: String::new(), call_enabled: false, call_mute: true, call_pause: true, call_outgoing: false }
+        Self { ip: String::new(), wifi_mac: String::new(), broadcast: "255.255.255.255".into(), bluetooth_mac: String::new(), flipper_port: String::new(), flipper_restore_unitemp: false, call_enabled: false, call_mute: true, call_pause: true, call_outgoing: false }
     }
 }
 
@@ -92,7 +93,7 @@ impl Config {
         if !flipper_port.is_empty() && !crate::flipper::valid_port(flipper_port) {
             return Err("Enter the Flipper Zero path under /dev/serial/by-id/.".into());
         }
-        Ok(Self { ip, wifi_mac, broadcast, bluetooth_mac, flipper_port: flipper_port.into(), call_enabled: self.call_enabled, call_mute: self.call_mute, call_pause: self.call_pause, call_outgoing: self.call_outgoing })
+        Ok(Self { ip, wifi_mac, broadcast, bluetooth_mac, flipper_port: flipper_port.into(), flipper_restore_unitemp: self.flipper_restore_unitemp, call_enabled: self.call_enabled, call_mute: self.call_mute, call_pause: self.call_pause, call_outgoing: self.call_outgoing })
     }
 
     pub fn path() -> Result<PathBuf, String> {
@@ -134,9 +135,10 @@ mod tests {
     fn round_trip_and_private_permissions() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("app/config.json");
-        let config = Config { ip: "192.168.1.15".into(), wifi_mac: "02123456789a".into(), ..Config::default() };
+        let config = Config { ip: "192.168.1.15".into(), wifi_mac: "02123456789a".into(), flipper_restore_unitemp: true, ..Config::default() };
         let saved = config.save_to(&path).unwrap();
         assert_eq!(saved.wifi_mac, "02:12:34:56:78:9A");
+        assert!(saved.flipper_restore_unitemp);
         assert_eq!(Config::load_from(&path).unwrap(), saved);
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
@@ -153,6 +155,7 @@ mod tests {
     #[test]
     fn desktop_integration_is_opt_in() {
         let config: Config = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(!config.flipper_restore_unitemp);
         assert!(!config.call_enabled && config.call_mute && config.call_pause && !config.call_outgoing);
         assert!(Config { call_enabled: true, ..config }.validated().is_err());
     }

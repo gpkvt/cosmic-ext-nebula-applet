@@ -69,8 +69,9 @@ pub fn select_port<'a>(ports: &'a [String], configured: &str) -> Option<&'a str>
 
 pub(crate) fn transmit_power(
     port: &str,
+    restore_unitemp: bool,
     confirmed_standby: impl FnOnce() -> bool,
-) -> Result<(), String> {
+) -> Result<String, String> {
     if !valid_port(port) {
         return Err("Select the Flipper Zero USB serial path in Advanced settings.".into());
     }
@@ -103,7 +104,7 @@ pub(crate) fn transmit_power(
         ));
     }
 
-    let result = send_power(|command| exchange(&mut device, command), confirmed_standby);
+    let result = send_power(|command| exchange(&mut device, command), restore_unitemp, confirmed_standby);
     // Restore the terminal even when the command outcome is unknown.
     unsafe { libc::tcsetattr(fd, libc::TCSANOW, &previous) };
     result
@@ -111,12 +112,105 @@ pub(crate) fn transmit_power(
 
 fn send_power(
     mut exchange: impl FnMut(&str) -> Result<String, String>,
+    restore_unitemp: bool,
     confirmed_standby: impl FnOnce() -> bool,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let info = exchange("info device")?;
     if !info.to_ascii_lowercase().contains("firmware") {
         return Err("The USB device did not return Flipper firmware information.".into());
     }
+    let paused = restore_unitemp && close_unitemp(&mut exchange)?;
+    // Even if authorization changes or the IR response is uncertain, restore
+    // an app this transaction confirmed it closed. Never replay the IR write.
+    let ir = send_ir(&mut exchange, confirmed_standby);
+    let restored = if paused { reopen_unitemp(&mut exchange) } else { Ok("") };
+    const IR_ACCEPTED: &str = "Flipper accepted the Capsule 3 Laser IR command.";
+    match (ir, restored) {
+        (Ok(()), Ok(note)) => Ok(format!("{IR_ACCEPTED}{note}")),
+        (Err(ir), Ok(note)) => Err(format!("{ir}{note}")),
+        (Ok(()), Err(restore)) => Err(format!("{IR_ACCEPTED} {restore}")),
+        (Err(ir), Err(restore)) => Err(format!("{ir} {restore}")),
+    }
+}
+
+const LOADER_INFO: &str = "loader info";
+const NO_APP: &str = "No application is running";
+const UNITEMP_RUNNING: &str = "Application \"Temp sensors reader\" is running";
+const UNITEMP_CLOSED: &str = "Application \"Temp sensors reader\" was closed";
+const UNITEMP_DIRECTORY: &str = "storage list /ext/apps/GPIO";
+const OPEN_UNITEMP: &str = "loader open /ext/apps/GPIO/unitemp.fap";
+
+fn close_unitemp(exchange: &mut impl FnMut(&str) -> Result<String, String>) -> Result<bool, String> {
+    match exchange(LOADER_INFO)?.trim() {
+        NO_APP => return Ok(false),
+        UNITEMP_RUNNING => {}
+        _ => return Err("Flipper reported another app or an unknown loader state. No IR command sent.".into()),
+    }
+    let files = exchange(UNITEMP_DIRECTORY)?;
+    if !files.lines().any(|line| {
+        line.trim().strip_prefix("[F] unitemp.fap ")
+            .and_then(|size| size.strip_suffix('b'))
+            .and_then(|size| size.parse::<u64>().ok())
+            .is_some_and(|size| size > 0)
+    }) {
+        return Err("Cannot verify /ext/apps/GPIO/unitemp.fap. Unitemp was left open.".into());
+    }
+    if exchange(LOADER_INFO)?.trim() != UNITEMP_RUNNING {
+        return Err("Flipper app changed before closing Unitemp. No IR command sent.".into());
+    }
+    let closed = exchange("loader close").map_err(|error| format!("Unitemp close unconfirmed: {error}. No IR command sent."))?;
+    if closed.trim() != UNITEMP_CLOSED {
+        return Err("Flipper did not accept the Unitemp close request. Close Unitemp on the device before retrying.".into());
+    }
+    if !wait_for_loader_state(exchange, NO_APP, UNITEMP_RUNNING)? {
+        return Err("Flipper did not confirm that Unitemp exited. No IR command sent.".into());
+    }
+    Ok(true)
+}
+
+fn reopen_unitemp(exchange: &mut impl FnMut(&str) -> Result<String, String>) -> Result<&'static str, String> {
+    const FAILURE: &str = "Unitemp was closed, but reopening it could not be confirmed.";
+    match exchange(LOADER_INFO).map_err(|error| format!("{FAILURE} {error}"))?.trim() {
+        UNITEMP_RUNNING => return Ok(" Unitemp is running."),
+        NO_APP => {}
+        _ => return Err("Unitemp was closed. Another Flipper app is active or the loader state is unknown.".into()),
+    }
+    // A reply can be lost after the launch begins. Verify state without
+    // sending another launch request.
+    let launched = exchange(OPEN_UNITEMP);
+    if wait_for_loader_state(exchange, UNITEMP_RUNNING, NO_APP).unwrap_or(false) {
+        Ok(" Unitemp reopened.")
+    } else {
+        Err(match launched {
+            Ok(_) => FAILURE.into(),
+            Err(error) => format!("{FAILURE} {error}"),
+        })
+    }
+}
+
+fn wait_for_loader_state(
+    exchange: &mut impl FnMut(&str) -> Result<String, String>,
+    expected: &str,
+    pending: &str,
+) -> Result<bool, String> {
+    for attempt in 0..3 {
+        if attempt != 0 {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let status = exchange(LOADER_INFO)?;
+        match status.trim() {
+            status if status == expected => return Ok(true),
+            status if status == pending => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
+fn send_ir(
+    exchange: &mut impl FnMut(&str) -> Result<String, String>,
+    confirmed_standby: impl FnOnce() -> bool,
+) -> Result<(), String> {
     if !confirmed_standby() {
         return Err("Authenticated standby is no longer established. No IR command sent.".into());
     }
@@ -250,6 +344,7 @@ mod tests {
                     }
                     .into())
                 },
+                false,
                 || standby,
             );
             assert_eq!(result.is_ok(), standby);
@@ -263,6 +358,66 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn reopens_unitemp_after_ir_even_when_transmission_is_uncertain() {
+        for ir_result in [Ok(""), Err("Disconnected")] {
+            let mut replies = [
+                ("info device", Ok("firmware")),
+                (LOADER_INFO, Ok(UNITEMP_RUNNING)),
+                (UNITEMP_DIRECTORY, Ok("\t[F] unitemp.fap 108252b\r\n")),
+                (LOADER_INFO, Ok(UNITEMP_RUNNING)),
+                ("loader close", Ok(UNITEMP_CLOSED)),
+                (LOADER_INFO, Ok(NO_APP)),
+                (CAPSULE_3_LASER_POWER, ir_result),
+                (LOADER_INFO, Ok(NO_APP)),
+                (OPEN_UNITEMP, Ok("")),
+                (LOADER_INFO, Ok(UNITEMP_RUNNING)),
+            ].into_iter();
+            let result = send_power(|command| {
+                let (expected, reply) = replies.next().unwrap();
+                assert_eq!(command, expected);
+                reply.map(str::to_owned).map_err(str::to_owned)
+            }, true, || true);
+            assert!(replies.next().is_none());
+            assert_eq!(result.is_ok(), ir_result.is_ok());
+            assert!(result.unwrap_or_else(|error| error).contains("Unitemp reopened."));
+        }
+    }
+
+    #[test]
+    fn unitemp_close_requires_the_expected_app_and_a_verified_installation() {
+        for (running, listing, recheck, allowed_calls) in [
+            ("Application \"Another app\" is running", "", "", 2),
+            (UNITEMP_RUNNING, "[D] unitemp.fap", "", 3),
+            (UNITEMP_RUNNING, "[F] unitemp.fap 10b", NO_APP, 4),
+            (UNITEMP_RUNNING, "[F] unitemp.fap 10b", UNITEMP_RUNNING, 5),
+        ] {
+            let mut calls = Vec::new();
+            let result = send_power(|command| {
+                calls.push(command.to_owned());
+                Ok(match calls.len() {
+                    1 => "firmware",
+                    2 => running,
+                    3 => listing,
+                    4 => recheck,
+                    5 if command == "loader close" => "Application \"Temp sensors reader\" has to be closed manually",
+                    _ => panic!("unexpected command: {command}"),
+                }.into())
+            }, true, || true);
+            assert!(result.is_err());
+            assert_eq!(calls.len(), allowed_calls);
+        }
+    }
+
+    #[test]
+    fn does_not_reopen_unitemp_over_another_app() {
+        let result = reopen_unitemp(&mut |command| {
+            assert_eq!(command, LOADER_INFO);
+            Ok("Application \"Another app\" is running".into())
+        });
+        assert!(result.unwrap_err().contains("Another Flipper app is active"));
     }
 
     #[test]
@@ -287,6 +442,7 @@ mod tests {
                     format!("Unknown response\x1b\r\n{}", "x".repeat(200))
                 })
             },
+            false,
             || true,
         ).unwrap_err();
         assert!(message.contains("Unknown response"));
@@ -311,6 +467,7 @@ mod tests {
                         Ok("firmware".into())
                     }
                 },
+                false,
                 || true,
             );
             assert!(result.is_err());

@@ -560,13 +560,13 @@ async fn toggle_power_with_session(config: crate::config::Config, session: &mut 
             .filter(|remote| remote.is_connected() && remote.is_certificate_pinned())
             .map(AndroidTvRemote::powered_on);
         if previous_power == Some(false) {
-            return (true, wake_preferred(ip, session, "Network remote reports standby.".into(), &config.flipper_port).await);
+            return (true, wake_preferred(ip, session, "Network remote reports standby.".into(), &config).await);
         }
         if let Some(remote) = session.take() { close(remote).await; }
         let mut flipper_note = None;
         if previous_power.is_none() {
             if let Some(port) = attached_flipper(&config.flipper_port).await {
-                match try_ping_flipper_wake(ip, port).await {
+                match try_ping_flipper_wake(ip, port, config.flipper_restore_unitemp).await {
                     Ok(result) => return (true, result),
                     Err(reason) => flipper_note = Some(reason),
                 }
@@ -583,7 +583,7 @@ async fn toggle_power_with_session(config: crate::config::Config, session: &mut 
                 return (false, standby_on(ip, remote, None).await),
             Ok(remote) => {
                 *session = Some(remote);
-                return (true, wake_preferred(ip, session, "Network remote reports standby.".into(), &config.flipper_port).await);
+                return (true, wake_preferred(ip, session, "Network remote reports standby.".into(), &config).await);
             }
             Err(error) if previous_power == Some(true) => {
                 return (false, Err(format!("Standby selected, but fresh power verification failed; no wake or POWER sent: {error}")));
@@ -605,7 +605,7 @@ async fn toggle_power_with_session(config: crate::config::Config, session: &mut 
             }
             if let Some(ip) = ip.filter(|ip| has_identity(*ip)) {
                 match recheck_wake(ip).await {
-                    Ok(remote) => return wake_network(ip, remote, initial, Some(&config.flipper_port)).await,
+                    Ok(remote) => return wake_network(ip, remote, initial, Some(&config)).await,
                     Err(error) => initial.push_str(&format!(" Network recheck unavailable: {error}")),
                 }
             }
@@ -620,7 +620,7 @@ async fn toggle_power_with_session(config: crate::config::Config, session: &mut 
         let report = describe_magic_fallback(initial, magic)?;
         if let Some(ip) = ip.filter(|ip| has_identity(*ip)) {
             match recheck_wake(ip).await {
-                Ok(remote) => return wake_network(ip, remote, format!("{report} Subsequent network check:"), Some(&config.flipper_port)).await,
+                Ok(remote) => return wake_network(ip, remote, format!("{report} Subsequent network check:"), Some(&config)).await,
                 Err(error) => return Ok(format!("{report} Network verification unavailable: {error}")),
             }
         }
@@ -841,12 +841,12 @@ pub async fn wake_bluetooth(ip: Option<Ipv4Addr>, mac: Mac) -> KeyResult {
 
 // One bounded, authenticated network recheck after a transport wake attempt.
 /// Explicit Flipper action for the registered Capsule 3 Laser.
-pub async fn wake_flipper(ip: Ipv4Addr, port: String) -> KeyResult {
+pub async fn wake_flipper(ip: Ipv4Addr, port: String, restore_unitemp: bool) -> KeyResult {
     require_pinned_identity(ip)?;
-    match try_ping_flipper_wake(ip, port.clone()).await {
+    match try_ping_flipper_wake(ip, port.clone(), restore_unitemp).await {
         Ok(result) => result,
         Err(reason) => match retry_before_power(|| connect_power(ip)).await {
-            Ok(remote) => wake_flipper_on(ip, remote, port).await,
+            Ok(remote) => wake_flipper_on(ip, remote, port, restore_unitemp).await,
             Err(error) => Err(format!("{reason} Network power check unavailable: {error}")),
         },
     }
@@ -861,23 +861,23 @@ fn flipper_standby(remote: &AndroidTvRemote) -> bool {
     remote.is_connected() && remote.is_certificate_pinned() && !remote.powered_on()
 }
 
-async fn wake_preferred(ip: Ipv4Addr, session: &mut Option<AndroidTvRemote>, report: String, configured: &str) -> KeyResult {
+async fn wake_preferred(ip: Ipv4Addr, session: &mut Option<AndroidTvRemote>, report: String, config: &crate::config::Config) -> KeyResult {
     if session.as_ref().is_some_and(flipper_standby) {
-        if let Some(port) = attached_flipper(configured).await {
+        if let Some(port) = attached_flipper(&config.flipper_port).await {
             let remote = session.take().expect("checked standby session");
-            return wake_flipper_on(ip, remote, port).await;
+            return wake_flipper_on(ip, remote, port, config.flipper_restore_unitemp).await;
         }
     }
     wake_on_session(ip, session, report).await
 }
 
-async fn wake_flipper_on(ip: Ipv4Addr, remote: AndroidTvRemote, port: String) -> KeyResult {
+async fn wake_flipper_on(ip: Ipv4Addr, remote: AndroidTvRemote, port: String, restore_unitemp: bool) -> KeyResult {
     if !flipper_standby(&remote) {
         close(remote).await;
         return Err("Flipper wake requires confirmed standby. No IR command sent.".into());
     }
     let (remote, result) = tokio::task::spawn_blocking(move || {
-        let result = crate::flipper::transmit_power(&port, || flipper_standby(&remote));
+        let result = crate::flipper::transmit_power(&port, restore_unitemp, || flipper_standby(&remote));
         (remote, result)
     }).await.map_err(|error| format!("Flipper wake worker stopped: {error}"))?;
     close(remote).await;
@@ -907,19 +907,19 @@ fn check_unanswered_ping(code: Option<i32>) -> Result<(), String> {
 
 // Outer error means the ping declined the IR path. Once selected, the
 // inner result ends this action, including an uncertain transmission.
-async fn try_ping_flipper_wake(ip: Ipv4Addr, port: String) -> Result<KeyResult, String> {
+async fn try_ping_flipper_wake(ip: Ipv4Addr, port: String, restore_unitemp: bool) -> Result<KeyResult, String> {
     require_unanswered_ping(ip).await?;
     const BASIS: &str = "Standby assumed from no ping reply. ";
-    let result = tokio::task::spawn_blocking(move || crate::flipper::transmit_power(&port, || true)).await;
+    let result = tokio::task::spawn_blocking(move || crate::flipper::transmit_power(&port, restore_unitemp, || true)).await;
     Ok(match result {
         Ok(result) => verify_flipper_wake(ip, BASIS, result).await,
         Err(error) => Err(format!("{BASIS}Flipper wake worker stopped: {error}")),
     })
 }
 
-async fn verify_flipper_wake(ip: Ipv4Addr, basis: &str, result: Result<(), String>) -> KeyResult {
+async fn verify_flipper_wake(ip: Ipv4Addr, basis: &str, result: Result<String, String>) -> KeyResult {
     let report = match result {
-        Ok(()) => format!("{basis}Flipper accepted the Capsule 3 Laser IR command."),
+        Ok(message) => format!("{basis}{message}"),
         Err(error) => format!("{basis}{error}"),
     };
     match recheck_wake(ip).await {
@@ -989,15 +989,15 @@ async fn wake_on_session(ip: Ipv4Addr, session: &mut Option<AndroidTvRemote>, mu
     }
 }
 
-async fn wake_network(ip: Ipv4Addr, remote: AndroidTvRemote, report: String, flipper_port: Option<&str>) -> KeyResult {
+async fn wake_network(ip: Ipv4Addr, remote: AndroidTvRemote, report: String, flipper_config: Option<&crate::config::Config>) -> KeyResult {
     // All callers already use the settled pinned power connection.
     if remote.is_connected() && remote.powered_on() {
         close(remote).await;
         return Ok(format!("{report} Network remote reports power on; no key sent."));
     }
     let mut session = Some(remote);
-    let result = match flipper_port {
-        Some(configured) => wake_preferred(ip, &mut session, report, configured).await,
+    let result = match flipper_config {
+        Some(config) => wake_preferred(ip, &mut session, report, config).await,
         None => wake_on_session(ip, &mut session, report).await,
     };
     if let Some(remote) = session { close(remote).await; }

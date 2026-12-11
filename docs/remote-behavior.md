@@ -74,6 +74,15 @@ and records the result in Diag. If the Flipper returns unfamiliar output,
 Diag shows a short printable excerpt of the IR command reply. An uncertain
 transmission is never retried. [Captured Flipper remote](../data/infrared/Nebular.ir).
 
+The default-off **Close and reopen Unitemp for IR** setting applies to both
+explicit wake controls. Nebula checks `loader info` and the installed Unitemp
+file before asking the loader to close **Temp sensors reader**. It sends IR
+only after the loader reports that the app exited. It requests one reopen
+after the IR attempt, including an unconfirmed transmission, and checks that
+Unitemp is running. If another app starts in the meantime, Nebula leaves it
+alone. A Flipper app that ignores the graceful close request must be closed
+manually. [Flipper CLI reference](https://docs.flipper.net/zero/development/cli).
+
 #### Captured Capsule 3 Laser IR codes
 
 These hexadecimal values come from the four-byte little-endian fields in the saved remote. Button names match the capture. [Nebular.ir](../data/infrared/Nebular.ir)

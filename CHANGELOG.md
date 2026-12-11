@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an opt-in setting to close the verified Unitemp app before a Flipper IR wake and reopen it afterwards, with loader verification and Diag feedback.
+
 - Wait for a complete Flipper console prompt after the IR command and include a short reply excerpt when transmission remains unconfirmed.
 
 - Share the Flipper wake decision between the Advanced Wake via Flipper button and the main Power button, and ping before waiting for a network handshake when power is unknown.

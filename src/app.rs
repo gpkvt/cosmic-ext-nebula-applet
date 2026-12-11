@@ -204,7 +204,7 @@ pub enum Message {
     Section(Section), Discover, Discovered(Result<Vec<Ipv4Addr>, String>), Select(Ipv4Addr),
     Power, PowerDone((bool, Result<String, String>)), Status, Key(Key), KeyDone(u64, Result<String, String>), KeySessionEnded(u64), ProbeBluetooth, Done(Result<String, String>),
     DiscoverBluetooth, BluetoothDiscovered(Result<Vec<bluetooth::Candidate>, String>), SelectBluetooth(Mac),
-    SaveBluetooth, OpenBluetoothSettings, FlipperPort(String), ScanFlipper, FlipperScanned(Id, Vec<String>), WakeFlipper,
+    SaveBluetooth, OpenBluetoothSettings, FlipperPort(String), FlipperRestoreUnitemp(bool), ScanFlipper, FlipperScanned(Id, Vec<String>), WakeFlipper,
     InputMenu, CloseInputMenu, OpenCast, CloseCast, DiscoverCast, CastDiscovered(Result<Vec<ReceiverInfo>, String>),
     StartCast(String), CastStarted(Result<(), String>, Option<Vec<ReceiverInfo>>), StopCast, CastTick,
     Pair, PairStarted(Result<Pairing, String>), PairFinished(Result<String, String>), Pin(String), ConfirmPair, CancelPair, Forget,
@@ -596,6 +596,9 @@ impl App {
             .push(widget::text::caption(self.tr("USB serial path (blank = automatic)", "USB-Seriell-Pfad (leer = automatisch)")))
             .push(widget::text_input("/dev/serial/by-id/usb-Flipper_Devices_Inc.…-if00", &self.draft.flipper_port)
                 .width(Length::Fill).on_input(Message::FlipperPort))
+            .push(widget::settings::section()
+                .add(widget::settings::item::builder(self.tr("Close and reopen Unitemp for IR", "Unitemp für IR schließen und neu öffnen"))
+                    .toggler_maybe(self.draft.flipper_restore_unitemp, available.then_some(Message::FlipperRestoreUnitemp))))
             .push(widget::text::caption(self.tr(
                 "Aim the Flipper at your Capsule 3 Laser. Nebula checks power or uses the ping fallback before sending infrared over USB.",
                 "Flipper auf den Capsule 3 Laser richten. Nebula prüft den Stromstatus oder verwendet den Ping-Ersatz vor dem Infrarotbefehl über USB.")))
@@ -913,16 +916,21 @@ impl cosmic::Application for App {
             Message::WifiMac(mac) => { self.draft.wifi_mac = mac; self.persist_settings(false); }
             Message::Broadcast(destination) => { self.draft.broadcast = destination; self.persist_settings(false); }
             Message::FlipperPort(port) => { self.draft.flipper_port = port; self.persist_settings(false); }
+            Message::FlipperRestoreUnitemp(enabled) => {
+                self.draft.flipper_restore_unitemp = enabled;
+                self.persist_settings(false);
+            }
             Message::WakeFlipper if self.popup.is_some() && self.settings && self.section == Section::Advanced => {
                 let Some(port) = self.selected_flipper().map(str::to_owned) else { return Task::none(); };
                 let ip = match self.ip() { Ok(ip) => ip, Err(error) => return self.fail(error) };
                 self.sleep_timer = None;
                 let keys = self.take_keys();
+                let restore_unitemp = self.config.flipper_restore_unitemp;
                 self.section = Section::Diagnostics;
                 self.busy = true;
                 return Task::perform(async move {
                     if let Some(keys) = keys { keys.shutdown().await; }
-                    (true, remote::wake_flipper(ip, port).await)
+                    (true, remote::wake_flipper(ip, port, restore_unitemp).await)
                 }, |result| cosmic::Action::App(Message::PowerDone(result)));
             }
             Message::WakeFlipper => {}
