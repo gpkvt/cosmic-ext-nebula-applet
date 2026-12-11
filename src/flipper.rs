@@ -423,15 +423,27 @@ fn response_body<'a>(text: &'a str, command: &str) -> Option<&'a str> {
     }
 }
 
+// Keep diagnostics independent of the desktop's stderr routing and never
+// expose an SD-card launch path in the serial phase.
+fn command_phase(command: &str) -> &str {
+    if command.starts_with("loader open ") { "loader open" }
+    else if command.starts_with("storage stat ") { "storage stat" }
+    else { command }
+}
+
+fn report_phase<T>(command: &str, result: Result<T, String>) -> Result<T, String> {
+    result.map_err(|error| format!("Flipper serial command [{}]: {error}", command_phase(command)))
+}
+
 fn exchange(device: &mut File, command: &str) -> Result<String, String> {
-    // Large read-only inventory replies are still bounded; normal commands
-    // retain the short serial deadline. Log the phase before a possible reset.
+    eprintln!("Nebula Flipper serial: {}", command_phase(command));
+    report_phase(command, exchange_inner(device, command))
+}
+
+fn exchange_inner(device: &mut File, command: &str) -> Result<String, String> {
+    // Large read-only inventory replies are still bounded.
     let inventory = matches!(command, "top 0" | "storage tree /ext/apps");
     let (timeout, limit) = if inventory { (Duration::from_secs(5), 32768) } else { (IO_TIMEOUT, 8192) };
-    let phase = if command.starts_with("loader open ") { "loader open" }
-        else if command.starts_with("storage stat ") { "storage stat" }
-        else { command };
-    eprintln!("Nebula Flipper serial: {phase}");
     let deadline = Instant::now() + timeout;
     let fd = device.as_raw_fd();
     wait_ready(fd, libc::POLLOUT, deadline)?;
@@ -638,6 +650,24 @@ mod tests {
             (LOADER_INFO, Ok(NO_APP)), ("loader open \"Infrared\"", Ok("")), (LOADER_INFO, Ok(NAME)),
         ], || { let n = checks.get(); checks.set(n + 1); n < 2 });
         assert!(result.unwrap_err().contains("Infrared reopened."));
+    }
+
+    #[test]
+    fn serial_failure_identifies_command_without_app_paths() {
+        for (command, phase) in [
+            ("info device", "info device"),
+            ("loader info", "loader info"),
+            ("top 0", "top 0"),
+            ("input send back short", "input send back short"),
+            (CAPSULE_3_LASER_POWER, CAPSULE_3_LASER_POWER),
+            ("loader open \"/ext/apps/Private.fap\"", "loader open"),
+            ("storage stat \"/ext/apps/Private.fap\"", "storage stat"),
+        ] {
+            let error = report_phase::<String>(command, Err("Disconnected".into())).unwrap_err();
+            assert_eq!(error, format!("Flipper serial command [{phase}]: Disconnected"));
+            assert!(!error.contains("Private.fap"));
+        }
+        assert_eq!(report_phase("loader info", Ok(NO_APP)).unwrap(), NO_APP);
     }
 
     #[test]
