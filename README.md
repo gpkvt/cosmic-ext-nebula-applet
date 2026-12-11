@@ -24,6 +24,8 @@ make install
 
 Add **Nebula Remote** under **COSMIC Settings → Desktop → Panel → Applets**. Turn on the projector and register it using **Settings → Connect** and the on-screen PIN. See the [first-time setup guide](docs/setup.md) for the full procedure.
 
+Flipper IR wake requires the Flipper home screen with no running app. The applet checks loader state without closing or reopening apps.
+
 ## Documentation
 
 | Guide | Contents |
