@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a native Copy diagnostics button to the Diag tab, including the latest operation, power/wake, key-delivery and call reports without running hardware operations.
+
 - Include the failing Flipper serial command phase directly in Diag, even when stderr is not captured by the desktop journal. Redact app launch and storage paths.
 
 - Automatically resolve the running Flipper app before IR wake, exit via bounded normal Back navigation rather than `loader close`, wait for confirmed idle, and restart and verify the original app. Resolve listed apps and uniquely matched SD-card FAPs without manual configuration; retain an optional exact mapping. Preserve one-shot IR and avoid further writes after transport failure. Add mocked lifecycle, ambiguity and failure tests and serial phase diagnostics.

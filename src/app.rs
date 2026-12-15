@@ -201,7 +201,7 @@ pub enum Message {
     ToggleCalls, ToggleCallMute, ToggleCallPause, ToggleOutgoingCalls, InterruptNow,
     TimerMenu, TimerSet(u64), TimerOff, TimerTick(u64), TimerNotebookAction(NotebookAction),
     TimerVerified(Id, Ipv4Addr, u64, NotebookAction, Result<[u8; 32], String>),
-    Section(Section), Discover, Discovered(Result<Vec<Ipv4Addr>, String>), Select(Ipv4Addr),
+    Section(Section), CopyDiagnostics, Discover, Discovered(Result<Vec<Ipv4Addr>, String>), Select(Ipv4Addr),
     Power, PowerDone((bool, Result<String, String>)), Status, Key(Key), KeyDone(u64, Result<String, String>), KeySessionEnded(u64), ProbeBluetooth, Done(Result<String, String>),
     DiscoverBluetooth, BluetoothDiscovered(Result<Vec<bluetooth::Candidate>, String>), SelectBluetooth(Mac),
     SaveBluetooth, OpenBluetoothSettings, FlipperPort(String), ScanFlipper, FlipperScanned(Id, Vec<String>), WakeFlipper,
@@ -224,6 +224,14 @@ fn german_locale() -> bool {
         .filter_map(|key| std::env::var(key).ok())
         .find(|value| !value.is_empty())
         .is_some_and(|locale| locale.starts_with("de"))
+}
+
+// Copy only the report fields, not settings, pairing material or raw notifications.
+fn format_diagnostics(fields: &[(&str, &str)], empty: &str) -> String {
+    fields.iter().map(|(label, value)| {
+        let value = if value.is_empty() { empty } else { value };
+        format!("{label}:\n{value}")
+    }).collect::<Vec<_>>().join("\n\n")
 }
 
 impl App {
@@ -608,11 +616,28 @@ impl App {
             .push(widget::text::caption(self.tr("Use only on a trusted LAN. Re-register legacy pairings for certificate pinning.", "Nur im vertrauenswürdigen LAN nutzen. Ältere Kopplungen für Zertifikatsprüfung erneuern.")))
     }
 
+    fn diagnostic_report(&self) -> String {
+        let calls = cosmic_ext_nebula_applet::calls::diagnostics();
+        let detection = calls.detection_report();
+        format_diagnostics(&[
+            (self.tr("Latest operation", "Letzter Vorgang"), &self.status),
+            (self.tr("Last power action", "Letzter Ein-/Aus-Vorgang"), self.last_power.as_deref().unwrap_or_default()),
+            (self.tr("Last wake attempt", "Letzter Aufweckversuch"), self.last_wake.as_deref().unwrap_or_default()),
+            (self.tr("Last key delivery failure", "Letzter Tastenübertragungsfehler"), self.last_key_failure.as_deref().unwrap_or_default()),
+            (self.tr("Call monitor", "Anrufüberwachung"), &calls.monitor),
+            (self.tr("Call detection", "Anruferkennung"), &detection),
+            (self.tr("Call-end monitor", "Anrufende-Überwachung"), &calls.end_monitor),
+            (self.tr("Last restoration", "Letzte Wiederherstellung"), &calls.last_restoration),
+            (self.tr("Last automatic interruption", "Letzte automatische Unterbrechung"), &calls.last_interruption),
+        ], self.tr("No report yet.", "Noch kein Bericht."))
+    }
+
     fn diagnostics_view(&self, available: bool) -> widget::Column<'_, Message, cosmic::Theme, cosmic::Renderer> {
         let calls = cosmic_ext_nebula_applet::calls::diagnostics();
         let empty = self.tr("No report yet.", "Noch kein Bericht.");
         widget::Column::new().spacing(12).width(Length::Fill)
             .push(widget::text::heading(self.tr("Diagnostics", "Diagnose")))
+            .push(self.settings_action(self.button(self.tr("Copy diagnostics", "Diagnose kopieren"), Message::CopyDiagnostics, true)))
             .push(self.settings_action(self.button(self.tr("Refresh projector status", "Projektorstatus aktualisieren"), Message::Status, available && self.ip().is_ok())))
             .push(widget::text::caption(self.tr("Latest operation", "Letzter Vorgang")))
             .push(widget::text::body(if self.status.is_empty() { empty } else { self.status.as_str() }))
@@ -717,6 +742,7 @@ impl cosmic::Application for App {
 
     fn update(&mut self, message: Message) -> AppTask {
         match message {
+            Message::CopyDiagnostics => return cosmic::iced::clipboard::write(self.diagnostic_report()),
             Message::Toggle => {
                 if let Some(id) = self.popup.take() {
                     self.timer_menu = false;
@@ -1127,6 +1153,16 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn diagnostic_copy_preserves_multiline_reports_and_missing_fields() {
+        let report = format_diagnostics(&[
+            ("Last power action", "Flipper serial command [loader info]: Flipper serial port closed."),
+            ("Last wake attempt", ""),
+            ("Call detection", "First line\nSecond line"),
+        ], "No report yet.");
+        assert_eq!(report, "Last power action:\nFlipper serial command [loader info]: Flipper serial port closed.\n\nLast wake attempt:\nNo report yet.\n\nCall detection:\nFirst line\nSecond line");
+    }
+
     #[test]
     fn sleep_timer_uses_deadline_and_rejects_stale_ticks() {
         let now = Instant::now();

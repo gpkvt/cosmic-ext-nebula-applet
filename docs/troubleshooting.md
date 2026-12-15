@@ -39,6 +39,8 @@ For controlled standby tests, see [Wake testing](remote-behavior.md#wake-testing
 
 ## Diagnostic workflow
 
+Use **Settings → Diag → Copy diagnostics** to copy the current report, including multiline errors, to the desktop clipboard. It does not refresh device status or send any commands. Review and redact private device details before sharing.
+
 1. Keep the projector awake with its physical remote. Confirm the saved IP and use **Status**. A certificate mismatch is a security warning, not a reason to bypass pinning.
 2. Try a single navigation key. Inspect **Settings → Diag** for delivery errors. Avoid repeating a command when its outcome is unknown.
 3. Test standby and wake separately. Note whether AC or battery was used and how long standby lasted. See [controlled wake testing](remote-behavior.md#wake-testing).
