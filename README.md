@@ -26,6 +26,8 @@ Add **Nebula Remote** under **COSMIC Settings → Desktop → Panel → Applets*
 
 Flipper IR wake detects the running app, exits it through normal Back navigation, sends IR once after confirmed idle, and reopens the app. Unresolved app identities or failed exit checks are reported without forced closure.
 
+Copy the current diagnostic report to the clipboard using **Settings → Diag → Copy diagnostics**. Review it for private device details before sharing.
+
 ## Documentation
 
 | Guide | Contents |
