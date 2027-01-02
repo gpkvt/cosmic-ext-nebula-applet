@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `make install` now clears the terminal and pulls with fast-forward only before building, installing and restarting. Use `UPDATE=0` to skip the pull; staged installs never pull.
+
 - Add a native Copy diagnostics button to the Diag tab, including the latest operation, power/wake, key-delivery and call reports without running hardware operations.
 
 - Include the failing Flipper serial command phase directly in Diag, even when stderr is not captured by the desktop journal. Redact app launch and storage paths.

@@ -7,8 +7,10 @@ DESTDIR ?=
 SUDO ?= sudo
 PYTHON ?= python3
 RESTART ?= 1
+# Set to 0 to install the checkout as it is. Staged installs never pull.
+UPDATE ?= $(if $(strip $(DESTDIR)),0,1)
 
-.PHONY: build check install install-files restart uninstall
+.PHONY: build check update install install-current install-files restart uninstall
 build:
 	cargo build --release --locked
 
@@ -17,7 +19,16 @@ check:
 	cargo test --workspace --all-targets --locked
 	cargo check --workspace --all-targets --locked
 
-install: build
+update:
+	git pull --ff-only
+
+# Pull, build, install and restart the running applet.
+install:
+	@if [ -t 1 ]; then clear || true; fi
+	@if [ "$(UPDATE)" = 1 ]; then $(MAKE) update; fi
+	$(MAKE) install-current
+
+install-current: build
 	$(if $(DESTDIR),,$(SUDO)) $(MAKE) install-files PREFIX="$(PREFIX)" BINDIR="$(BINDIR)" DATADIR="$(DATADIR)" DESTDIR="$(DESTDIR)"
 ifeq ($(strip $(DESTDIR)),)
 ifeq ($(RESTART),1)
