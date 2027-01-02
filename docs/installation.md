@@ -40,7 +40,8 @@ Then add **Nebula Remote** under **COSMIC Settings → Desktop → Panel → App
 | Command | Effect |
 | --- | --- |
 | `make build` | Build using the committed lockfile |
-| `make install` | Build, install and request an applet restart |
+| `make install` | Clear the terminal, pull with fast-forward only, build, install and request an applet restart |
+| `make install UPDATE=0` | Install the checkout as it is, without pulling |
 | `make install RESTART=0` | Install without restarting |
 | `make restart` | Request a restart of the installed applet |
 | `make uninstall` | Remove installed files; preserve saved configuration |
